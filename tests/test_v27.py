@@ -108,6 +108,27 @@ def test_ise_probe_on_the_server():
     assert "#ISE#" in remote.TOOLS_PROBE
 
 
+def test_sbatch_busy_is_asked_again():
+    import os
+    os.environ["MSQ_SBATCH_RETRY"] = "0.2,0.2,0.2"
+    out, notes, tmp, ms, env = TR.run(r"""
+open(os.path.join(os.environ["FAKE_SLURM"], "busy"), "w").write("2")
+d = os.path.join(W, "sb"); os.makedirs(d)
+a = queue.submit("echo ran-there", cwd=d, name="k98_busy", mem_gb=1, cores=1, remote="titan")
+assert until(lambda: st(a["id"]) in queue.TERMINAL, 90), queue.load(a["id"])
+j = queue.load(a["id"]); log = open(queue.LOGS / f"{a['id']}.log").read()
+assert j["state"] == "done" and log.count("Slurm was busy") == 2 and "ran-there" in log, (j["state"], log[-1500:])
+open(os.path.join(os.environ["FAKE_SLURM"], "busy"), "w").write("9")
+b = queue.submit("echo never", cwd=d, name="k98_busy2", mem_gb=1, cores=1, remote="titan", remote_never_fallback=True)
+assert until(lambda: st(b["id"]) in queue.TERMINAL, 90), queue.load(b["id"])
+lb = open(queue.LOGS / f"{b['id']}.log").read()
+assert lb.count("Slurm was busy") == 3 and "sbatch failed" in lb, lb[-1500:]
+print("SB-OK")
+""")
+    os.environ.pop("MSQ_SBATCH_RETRY", None)
+    assert "SB-OK" in out, out
+
+
 if __name__ == "__main__":
     t0 = time.time()
     for k, fn in list(globals().items()):

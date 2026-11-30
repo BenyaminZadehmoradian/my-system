@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.28.2 — 2026-11-30
+- When Slurm refuses a submission for a passing reason ("Batch job submission failed: Unexpected message
+  received", "Socket timed out", a controller that does not answer), the job asks again after 30 s, 2 min and
+  10 min instead of failing. Such a refusal means it was certainly not submitted, so asking again cannot start it
+  twice. Several k98 jobs failed so in one night.
+
 ## 1.28.1 — 2026-11-28
 - `ms remote tools` explains when ISE is on the server's head node but not where the jobs run (the nodes see
   another folder through `links`), and how to move it.

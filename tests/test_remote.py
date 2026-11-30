@@ -32,6 +32,9 @@ exec 9>"$FAKE_SLURM/lock"; flock 9          # job numbers are unique, like real 
 n=$(( $(cat "$FAKE_SLURM/seq" 2>/dev/null || echo 100) + 1 )); echo $n > "$FAKE_SLURM/seq"
 flock -u 9
 grep -q '^#SBATCH --account=' "$script" || { echo "sbatch: error: account required" >&2; exit 1; }
+b=$(cat "$FAKE_SLURM/busy" 2>/dev/null || echo 0)
+if [ "$b" -gt 0 ]; then echo $((b - 1)) > "$FAKE_SLURM/busy"
+  echo "sbatch: error: Batch job submission failed: Unexpected message received" >&2; exit 1; fi
 if [ "$FAKE_NOMEM" = 1 ] && grep -q '^#SBATCH --mem=' "$script"; then
   echo "sbatch: error: Memory specification can not be satisfied" >&2; exit 1; fi
 cp "$script" "$FAKE_SLURM/$n.sh"

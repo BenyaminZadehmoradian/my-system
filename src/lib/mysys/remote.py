@@ -715,6 +715,13 @@ def _extract_results(tar_path, dest):
     return skipped
 
 
+# sbatch refused for a passing reason: the controller was busy, or a message got lost on the way
+SBATCH_TRANSIENT = re.compile(r"Batch job submission failed:\s*(Unexpected message|Socket timed out|Resource temporarily "
+                              r"unavailable|Slurm controller not responding|Zero Bytes were transmitted|"
+                              r"Communication connection failure|Connection refused|Unable to contact slurm controller|"
+                              r"Transport endpoint)|slurm_persist_conn|Socket timed out on send/recv", re.I)
+
+
 def run_job(jid):
     """Upload, sbatch, follow, download. Prints progress (it becomes the job's log); returns the job's exit code."""
     from . import queue
@@ -806,6 +813,19 @@ def run_job(jid):
         print(f"[{r['name']}] Slurm refused --mem: submitting without it", flush=True)
         rc, out, err = ssh(r, f"cat > {shlex.quote(rdir)}/job.sh && cd {shlex.quote(rdir)} && sbatch --parsable job.sh",
                            120, input_=job_script(r, j, rdir))
+        sid = (out or "").strip().split(";")[0].strip()
+    # Slurm answered "submission failed" for a passing reason (a busy controller): it was certainly not submitted,
+    # so it is safe to ask again a little later, instead of failing the job (14 jobs failed so in one night)
+    waits = [float(x) for x in os.environ.get("MSQ_SBATCH_RETRY", "30,120,600").split(",") if x]
+    while (rc != 0 or not sid.isdigit()) and waits and not stop["now"] and SBATCH_TRANSIENT.search(err or out or ""):
+        w = waits.pop(0)
+        say(f"Slurm was busy ({(err or out).strip().splitlines()[-1][:120]}); asking again in {w:.0f} s")
+        t_end = time.time() + w
+        while time.time() < t_end and not stop["now"]:
+            time.sleep(min(5, w))
+        if stop["now"]:
+            break
+        rc, out, err = ssh(r, f"cd {shlex.quote(rdir)} && sbatch --parsable job.sh", 120)
         sid = (out or "").strip().split(";")[0].strip()
     if rc != 0 or not sid.isdigit():
         if stop["now"]:
