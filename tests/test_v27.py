@@ -129,6 +129,26 @@ print("SB-OK")
     assert "SB-OK" in out, out
 
 
+def test_mcp_queue_edit_for_ai_jobs():
+    out, notes, tmp = py(r"""
+from mysys import mcp
+os.environ.pop("CLAUDECODE", None); os.environ.pop("MS_BY_AI", None)     # "me" is the user here
+d = os.path.join(W, "qe"); os.makedirs(d)
+ai = queue.submit("sleep 1", cwd=d, name="ai_job", mem_gb=4, cores=4, state="held", submitted_by="ai")
+me = queue.submit("sleep 1", cwd=d, name="my_job", mem_gb=4, cores=4, state="held")
+ed = mcp.TOOLS["queue_edit"][0]
+r = ed(ai["id"], cores=1, mem_gb=5, priority=10, timeout="2h", after=[me["id"]], name="ai_job2")
+j = queue.load(ai["id"])
+assert "updated" in r and j["cores"] == 1.0 and j["mem_gb"] == 5.0 and j["priority"] == 0 and j["timeout_s"] == 7200, (r, j)
+assert j["depends"] == [me["id"]] and j["name"] == "ai_job2"
+assert "refused" in ed(me["id"], cores=1) and queue.load(me["id"])["cores"] == 4.0
+assert "nothing to change" in ed(ai["id"])
+assert "no job" in ed(99999, cores=1)
+print("QE-OK")
+""")
+    assert "QE-OK" in out, out
+
+
 if __name__ == "__main__":
     t0 = time.time()
     for k, fn in list(globals().items()):

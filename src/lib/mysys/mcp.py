@@ -1,7 +1,7 @@
 """Minimal MCP server (stdio, JSON-RPC 2.0) so AI assistants can ask my-system directly.
 
 Registered for Claude Code by install.sh as `my-system` (command: ms mcp). Tools:
-  capacity, queue_list, queue_submit, queue_cancel, queue_explain, runs_list, run_detail, runs_compare, flow_check,
+  capacity, queue_list, queue_submit, queue_edit, queue_cancel, queue_explain, runs_list, run_detail, runs_compare, flow_check,
   flow_run, software_uses, software_updates, vulnerabilities, replay, system_map, ai_status, feedback_add, feedback_list
 Submitting goes through the same queue as everything else, so an assistant can never overload the machine.
 """
@@ -87,6 +87,25 @@ def t_queue_cancel(id):
     if j.get("submitted_by") != "ai":
         return "refused: this job was not submitted by an AI assistant; ask the user to cancel it."
     return "cancelled" if queue.cancel(int(id)) else f"not cancelled (state {j['state']})"
+
+
+def t_queue_edit(id, cores=None, mem_gb=None, priority=None, timeout=None, after=None, name=None, retries=None):
+    """Change a waiting job an AI assistant submitted (the shell of an AI session cannot write the queue)."""
+    j = queue.load(int(id))
+    if not j:
+        return f"no job {id}"
+    if j.get("submitted_by") != "ai":
+        return "refused: this job was not submitted by an AI assistant; ask the user to change it (ms q edit)."
+    kw = {k: v for k, v in (("cores", cores), ("mem_gb", mem_gb), ("timeout_s", timeout), ("name", name),
+                            ("retries", retries)) if v is not None}
+    if priority is not None:
+        kw["priority"] = min(int(priority), 0)          # an assistant cannot put its jobs ahead of the user's
+    if after is not None:
+        kw["depends"] = [int(x) for x in after]
+    if not kw:
+        return "nothing to change (cores, mem_gb, priority, timeout, after, name, retries)"
+    ok, msg = queue.edit(int(id), **kw)
+    return msg if ok else f"not changed: {msg}"
 
 
 def t_runs_list(limit=30, project=None):
@@ -208,6 +227,11 @@ TOOLS = {
                                                                  "server first by itself). NAME = force that server, 'auto' = there "
                                                                  "only when this machine is busy, 'here' = never on a server"}},
                      ["cmd", "cwd"]),
+    "queue_edit": (t_queue_edit, "Change a waiting job that an AI assistant submitted: cores, mem_gb, priority (0 or lower), "
+                                 "timeout (e.g. '3h'), after (job ids it must wait for), name, retries. Use this instead "
+                                 "of cancelling and adding again.",
+                   {"id": I, "cores": N, "mem_gb": N, "priority": I, "timeout": S,
+                    "after": {"type": "array", "items": I}, "name": S, "retries": I}, ["id"]),
     "queue_cancel": (t_queue_cancel, "Cancel a job that an AI assistant submitted.", {"id": I}, ["id"]),
     "runs_list": (t_runs_list, "Recent runs from standard run logs, with status, metrics and first error.",
                   {"limit": I, "project": S}, []),

@@ -12,7 +12,7 @@ lists the hardware, tools, projects, servers and limits. Live state: `ms ai stat
 | run something short (seconds: git, ls, a quick script, a unit test) | just run it |
 | see what happens | `ms q` · `ms q show ID` · `ms q log ID` · `ms q explain ID` (why it waits / where it runs) |
 | wait for a job | `ms q wait ID` (blocks; exit code 0 = success). Do not poll in a loop with sleep. |
-| change a waiting job | `ms q edit ID --cores N --mem GB --after OTHER` (not cancel and add again) |
+| change a waiting job | `ms q edit ID --cores N --mem GB --after OTHER`, or the MCP tool `queue_edit` when your shell cannot write the queue (not cancel and add again) |
 | stop a job | only jobs you added in this session: `ms q cancel ID`. Never anyone else's, never with kill. |
 
 - **Never start Vivado, Vitis, ISE or a script/Makefile that starts them directly** (blocked). No `&`, `nohup`,

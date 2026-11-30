@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.28.3 — 2026-11-30
+- New MCP tool `queue_edit`: an AI session can change a waiting job it submitted (cores, memory, priority 0 or
+  lower, time limit, dependencies, name, retries). `ms q edit` cannot write the queue from a Claude Code sandbox,
+  so sessions had to ask you or cancel and add again. Jobs you added stay yours to change. (feedback #1)
+
 ## 1.28.2 — 2026-11-30
 - When Slurm refuses a submission for a passing reason ("Batch job submission failed: Unexpected message
   received", "Socket timed out", a controller that does not answer), the job asks again after 30 s, 2 min and
