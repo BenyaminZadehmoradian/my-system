@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.28.4 — 2026-12-02
+- A server job's temporary folder on the node (`/tmp/msq-ID-…`) is also removed when the job is stopped (cancel,
+  time limit), not only when it ends normally; 26 such folders were left on 5 Titan nodes. Each job also removes
+  leftovers of earlier jobs on its node that are a day old, belong to this account and have no process in them.
+
 ## 1.28.3 — 2026-11-30
 - New MCP tool `queue_edit`: an AI session can change a waiting job it submitted (cores, memory, priority 0 or
   lower, time limit, dependencies, name, retries). `ms q edit` cannot write the queue from a Claude Code sandbox,

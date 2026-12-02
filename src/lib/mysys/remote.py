@@ -323,7 +323,15 @@ if [ -d "$REMOTE_DIR" ] && [ -f "$REMOTE_DIR/in.tar.gz" ]; then
   SHARED=1; W="$(cd "$REMOTE_DIR" && pwd)/run"; mkdir -p "$W"; cd "$W" || exit 90
   tar xzf ../in.tar.gz || exit 91
 else
+  # leftovers of earlier jobs that were stopped before they could clean up: a day old and no process inside
+  for d in "${{TMPDIR:-/tmp}}"/msq-*-??????; do
+    [ -d "$d" ] && [ -O "$d" ] && [ -n "$(find "$d" -maxdepth 0 -mmin +1440 2>/dev/null)" ] || continue
+    for p in /proc/[0-9]*/cwd; do case "$(readlink "$p" 2>/dev/null)" in "$d"|"$d"/*) continue 2;; esac; done
+    rm -rf "$d" && echo "[remote] removed a leftover job folder: $d"
+  done
   SHARED=0; W=$(mktemp -d "${{TMPDIR:-/tmp}}/msq-{jid}-XXXXXX") && [ -n "$W" ] && cd "$W" || exit 90
+  # stopped (scancel, time limit): Slurm sends TERM first; remove this job's folder on the node then too
+  trap 'cd /; case "$W" in */msq-{jid}-??????) rm -rf "$W";; esac; exit 143' TERM
   copy "$HEAD:$REMOTE_DIR/in.tar.gz" in.tar.gz || {{ echo "cannot fetch the job files from $HEAD (node $(hostname)): \
 can this node ssh to $HEAD without a password? (key and known_hosts in this node's own home)" >&2; exit 92; }}
   tar xzf in.tar.gz || {{ echo "the job files could not be unpacked on $(hostname)" >&2; exit 91; }}

@@ -149,6 +149,45 @@ print("QE-OK")
     assert "QE-OK" in out, out
 
 
+def test_node_tmp_cleanup():
+    """Leftover /tmp/msq-* folders: old and idle ones go, fresh or busy ones stay; a stopped job removes its own."""
+    import subprocess, tempfile, os, re as _re
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "lib"))
+    from mysys import remote
+    r = dict(remote.DEFAULTS, name="t", ssh="t", workdir="jobs/msq/me", account="me")
+    script = remote.job_script(r, {"id": 77, "cmd": "sleep 30", "cwd": "/x", "cores": 1, "mem_gb": 1, "name": "n"},
+                               "jobs/msq/me/77-1")
+    assert subprocess.run(["bash", "-n"], input=script, text=True).returncode == 0
+    i = script.index("  # leftovers of earlier jobs"); k = script.index("  SHARED=0; W=$(mktemp")
+    sweep = script[i:k]
+    t = tempfile.mkdtemp()
+    old, fresh, busy = (os.path.join(t, f"msq-{n}-abcdef") for n in (1, 2, 3))
+    for d in (old, fresh, busy):
+        os.makedirs(d)
+    for d in (old, busy):
+        subprocess.run(["touch", "-d", "2 days ago", d])
+    p = subprocess.Popen(["sleep", "20"], cwd=busy)
+    try:
+        out = subprocess.run(["bash", "-c", sweep], env=dict(os.environ, TMPDIR=t), capture_output=True, text=True).stdout
+    finally:
+        p.kill()
+    assert not os.path.exists(old) and os.path.exists(fresh) and os.path.exists(busy), (out, os.listdir(t))
+    assert "removed a leftover job folder" in out
+    # TERM: the job's own folder goes
+    j = script.index("  SHARED=0; W=$(mktemp"); trap_end = script.index("\n", script.index("trap '", j))
+    body = script[j:trap_end] + "\n  echo $W > " + t + "/w; sleep 30 & wait\n"
+    q = subprocess.Popen(["bash", "-c", body], env=dict(os.environ, TMPDIR=t))
+    import time as _t
+    for _ in range(50):
+        if os.path.exists(t + "/w"):
+            break
+        _t.sleep(0.1)
+    w = open(t + "/w").read().strip()
+    assert os.path.isdir(w) and _re.search(r"/msq-77-\w{6}$", w), w
+    q.terminate(); q.wait(5)
+    assert not os.path.exists(w) and q.returncode == 143, (q.returncode, os.listdir(t))
+
+
 if __name__ == "__main__":
     t0 = time.time()
     for k, fn in list(globals().items()):
