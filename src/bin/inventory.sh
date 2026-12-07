@@ -64,17 +64,20 @@ except Exception:
 home = os.path.expanduser("~")
 for v in venvs:
     p = v["path"]
-    py = os.path.join(p, "bin", "python")
     slug = re.sub(r"[^A-Za-z0-9]+", "_", p.replace(home, "home"))[-60:].strip("_")
     with open(os.path.join(out, f"venv_{slug}.txt"), "w") as f:
         f.write(f"# {p} — Python {v.get('python') or '?'}\n")
-        if os.path.exists(py):
+        # package metadata read by this (system) Python; the environment's own python/pip is never run
+        import glob, importlib.metadata as md
+        sp = glob.glob(os.path.join(p, "lib", "python*", "site-packages"))
+        if sp:
             try:
-                r = subprocess.run([py, "-m", "pip", "list", "--format=freeze"], capture_output=True, text=True, timeout=60)
-                f.write(r.stdout or "(pip unavailable)\n")
+                rows = sorted({f"{d.metadata['Name']}=={d.version}" for d in md.distributions(path=sp)
+                               if d.metadata["Name"]}, key=str.lower)
+                f.write("\n".join(rows) + "\n" if rows else "(no packages)\n")
             except Exception as e:
                 f.write(f"(error: {e})\n")
         else:
-            f.write("(interpreter missing)\n")
+            f.write("(no site-packages folder)\n")
 EOF
 echo "inventory written to $OUT"

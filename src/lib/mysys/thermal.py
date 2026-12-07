@@ -225,8 +225,19 @@ def _sudo_write(path, text, mode="644"):
 
 def setup(lim=80.0, perf=85, pl2_w=80, run=None):
     """Install the three layers (sudo). run: for tests, a function(cmd list) instead of real sudo calls."""
+    if not (60 <= float(lim) <= 95) or lim != lim:
+        print(f"limit {lim} °C is outside 60..95 °C: refused")
+        return False
     if not os.path.exists(PSTATE) and run is None:
         print("this CPU has no intel_pstate driver: only the thermald part and MAX_TEMP_C apply")
+    # a thermald configuration that is not ours (yours or your distribution's) is kept and put back by `ms thermal off`
+    if os.path.exists(THERMALD_CONF) and not _ours(THERMALD_CONF):
+        bak = THERMALD_CONF + ".before-my-system"
+        ok = run(["cp", "-p", THERMALD_CONF, bak]) if run else \
+            subprocess.run(["sudo", "cp", "-np", THERMALD_CONF, bak]).returncode == 0
+        print(f"{'ok ' if ok else 'NO '} kept your thermald configuration as {bak}")
+        if not ok:
+            return False
     steps = [("thermald trip point", THERMALD_CONF, thermald_xml(lim - 8), "644"),
              ("cpu-cool.sh", COOL_SH, cool_sh(perf, pl2_w), "755"),
              ("cpu-cool.service", COOL_UNIT, COOL_UNIT_TEXT, "644")]
@@ -244,9 +255,23 @@ def setup(lim=80.0, perf=85, pl2_w=80, run=None):
     return True
 
 
+def _ours(path):
+    try:
+        return MARK in open(path, errors="replace").read()
+    except OSError:
+        return False
+
+
 def off(run=None):
-    cmds = [["systemctl", "disable", "--now", "cpu-cool.service"], ["rm", "-f", COOL_UNIT, COOL_SH, THERMALD_CONF],
-            ["systemctl", "daemon-reload"], ["systemctl", "restart", "thermald"]]
+    """Remove what setup installed. The thermald file is removed only when it is ours; one saved by setup returns."""
+    cmds = [["systemctl", "disable", "--now", "cpu-cool.service"], ["rm", "-f", COOL_UNIT, COOL_SH]]
+    if _ours(THERMALD_CONF):
+        cmds.append(["rm", "-f", THERMALD_CONF])
+        if os.path.exists(THERMALD_CONF + ".before-my-system"):
+            cmds.append(["mv", THERMALD_CONF + ".before-my-system", THERMALD_CONF])
+    elif os.path.exists(THERMALD_CONF):
+        print(f"kept {THERMALD_CONF}: it was not written by my-system")
+    cmds += [["systemctl", "daemon-reload"], ["systemctl", "restart", "thermald"]]
     for cmd in cmds:
         ok = run(cmd) if run else subprocess.run(["sudo", *cmd]).returncode == 0
         print(f"{'ok ' if ok else 'NO '} {' '.join(cmd)}")
@@ -271,7 +296,10 @@ def cli(a):
         try:
             lim = float(a[1]) if len(a) > 1 else 80.0
         except ValueError:
-            print("usage: ms thermal setup [LIMIT_C]")
+            print("usage: ms thermal setup [LIMIT_C]   (60..95)")
+            return 2
+        if not (60 <= lim <= 95):
+            print("usage: ms thermal setup [LIMIT_C]   (60..95)")
             return 2
         return 0 if setup(lim) else 1
     if sub == "off":

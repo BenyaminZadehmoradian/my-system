@@ -30,8 +30,8 @@ DEST="$BIG_FOLDER_DEST/$(basename "$SRC")"
 dmount=$(df --output=target "$(dirname "$BIG_FOLDER_DEST")" 2>/dev/null | tail -1)
 [ "$dmount" = "/" ] && die "$BIG_FOLDER_DEST is on the root disk — nothing would be freed"
 
-echo "== checking that nothing uses $SRC …"
-users=$("$PY" - "$SRC" <<'EOF'
+in_use() {
+"$PY" - "$SRC" <<'EOF'
 import os, sys
 root = os.path.realpath(sys.argv[1]) + "/"
 hits = set()
@@ -46,7 +46,9 @@ for pid in filter(str.isdigit, os.listdir("/proc")):
         pass
 print(", ".join(sorted(hits)))
 EOF
-)
+}
+echo "== checking that nothing uses $SRC …"
+users=$(in_use)
 [ -n "$users" ] && die "in use by: $users — wait until these finish"
 
 size=$(du -sh "$SRC" | cut -f1)
@@ -61,9 +63,23 @@ echo "== verifying …"
 n1=$(find "$SRC" | wc -l); n2=$(find "$DEST" | wc -l)
 s1=$(du -sb --apparent-size "$SRC" | cut -f1); s2=$(du -sb --apparent-size "$DEST" | cut -f1)
 { [ "$n1" = "$n2" ] && [ "$s1" = "$s2" ]; } || die "verification failed ($n1/$n2 files, $s1/$s2 bytes) — original untouched"
+# something may have started using the folder or changed a file (with the same size) during a long copy
+users=$(in_use)
+[ -n "$users" ] && die "in use by: $users (started during the copy) — original untouched, copy left in $DEST"
+echo "== comparing contents (checksums) …"
+nice -n 10 rsync -aHAX --checksum --delete "$SRC/" "$DEST/" || die "final sync failed — original untouched"
+diffs=$(rsync -aHAX --checksum --delete --dry-run --itemize-changes "$SRC/" "$DEST/" | head -5)
+[ -n "$diffs" ] && die "the copy differs from the original (files still changing?) — original untouched: $diffs"
 echo "== switching to the copy …"
-mv "$SRC" "$SRC.moving-$$" || die "could not rename original"
-ln -s "$DEST" "$SRC" || { mv "$SRC.moving-$$" "$SRC"; die "could not create link — original restored"; }
-rm -rf "$SRC.moving-$$"
-echo "DONE: $SRC → $DEST ($size freed)"
+KEEP="$(dirname "$SRC")/.$(basename "$SRC").ms-moved-$(date +%Y%m%d%H%M%S)"
+mv "$SRC" "$KEEP" || die "could not rename original"
+ln -s "$DEST" "$SRC" || { mv "$KEEP" "$SRC"; die "could not create link — original restored"; }
+keep_h="${MOVE_KEEP_ORIGINAL_H:-24}"; keep_h="${keep_h%%.*}"
+if [[ "$keep_h" =~ ^[0-9]+$ ]] && [ "$keep_h" -gt 0 ]; then
+  echo "$(date +%s) $KEEP" >> "$MS/state/moved_originals.txt"
+  echo "DONE: $SRC → $DEST. The original is kept for ${keep_h} h as $KEEP (removed by the daily run; $size freed then)."
+else
+  rm -rf "$KEEP"
+  echo "DONE: $SRC → $DEST ($size freed)"
+fi
 "$MS/bin/notify.sh" "Moved to data disk" "$(basename "$SRC") ($size) now lives in $BIG_FOLDER_DEST" low package

@@ -1,0 +1,23 @@
+# Project metadata. my-system is installed with ./install.sh (not pip); this file states what it needs.
+[project]
+name = "my-system"
+dynamic = ["version"]
+description = "Self-hosted health, run-tracking, job-queue, backup and AI-guard toolkit for Linux workstations"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = ["PyYAML>=5.4"]
+
+[project.optional-dependencies]
+gui = ["PyQt6>=6.4"]
+dev = ["pyflakes>=3.0"]
+
+[tool.setuptools.dynamic]
+version = {attr = "mysys.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src/lib"]
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"

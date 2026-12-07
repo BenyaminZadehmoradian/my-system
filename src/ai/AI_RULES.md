@@ -91,7 +91,11 @@ Details and the Python/Tcl helpers: `~/My_System/ai/docs/logging.md`.
 7. Change my-system itself: `ms pause/resume/lock/unlock`, `ms tools allow/deny`, files in `~/My_System`.
 8. Update or recreate an environment or library without `ms software uses NAME` first and telling the user who
    else uses it.
-9. Put passwords, keys or tokens into a job, a script or a log.
+9. Put passwords, keys or tokens into a job, a script or a log — or read them (`~/.ssh`, `state/secrets.env`, ...).
+10. Use the queue to get around a rule: the command after `ms q add --`, `ms q edit --cmd`, the commands in a flow
+    file and the `queue_submit`/`flow_run` input get the same checks as your own shell. Your jobs run with priority
+    0 or lower, without `--host`, `--container`, `--preempt` or `--top`, and you may only edit, cancel or pause
+    jobs you added yourself. `outputs:`/`temp:` patterns must stay inside the job folder (no `../`, `/abs`, `~`).
 
 If a command is blocked: do not look for another way to do the same thing. Say what you wanted and why, and let
 the user decide; if you think the block is wrong, file a report (section 5).

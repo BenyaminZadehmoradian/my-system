@@ -26,7 +26,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import capacity, config, probes
+from . import capacity, config, probes, safepath
 
 GiB = 2**30
 Q = config.STATE / "queue"
@@ -90,6 +90,50 @@ def update(jid, **kw):
 
 
 _JOB_CACHE = {}                       # file name -> (mtime_ns, size, job) for finished jobs only
+_NUM = {"cores": 1.0, "mem_gb": 2.0, "priority": 0, "attempt": 1, "retries": 0, "nice": 10, "gpus": 0,
+        "created": 0.0, "peak_rss": 0, "cpu_s": 0.0}
+
+
+def _normalize(j, fname):
+    """A job file written by hand, by an older version or cut short must not stop the scheduler (a missing 'cores'
+    raised KeyError in every tick and no job started). Missing numbers get their defaults; a job that cannot run
+    (no command or folder, wrong id/state) is failed with a clear reason."""
+    if not isinstance(j, dict):
+        return None
+    try:
+        jid = int(j.get("id", Path(fname).stem))
+    except (TypeError, ValueError):
+        return None
+    j["id"] = jid
+    for k, d in _NUM.items():
+        v = j.get(k)
+        if v is None or isinstance(v, bool) or not isinstance(v, (int, float)):
+            try:
+                j[k] = type(d)(v) if v is not None and not isinstance(v, bool) else d
+            except (TypeError, ValueError):
+                j[k] = d
+    if not isinstance(j.get("depends"), list):
+        j["depends"] = []
+    j["depends"] = [int(x) for x in j["depends"] if str(x).lstrip("-").isdigit()]
+    for k in ("outputs", "temp", "require", "inputs"):
+        if k in j and j[k] is not None and not isinstance(j[k], (list, dict)):   # (outputs may hold reported values)
+            j[k] = [j[k]] if isinstance(j[k], str) else []
+    if not isinstance(j.get("env"), dict):
+        j["env"] = {}
+    st = j.get("state")
+    broken = None
+    if not isinstance(st, str) or st not in TERMINAL | ACTIVE | {"queued", "held", "approval", "waiting"}:
+        broken = f"unknown state {st!r}"
+    elif st not in TERMINAL and (not isinstance(j.get("cmd"), str) or not isinstance(j.get("cwd"), str)):
+        broken = "the job file has no command or folder"
+    if broken:
+        j.update(state="failed", reason=f"damaged job file: {broken}", ended=j.get("ended") or time.time(),
+                 retried=True, pid=None)
+        try:
+            save(j)
+        except OSError:
+            pass
+    return j
 
 
 def all_jobs():
@@ -113,7 +157,9 @@ def all_jobs():
                 out.append(dict(c[2]))
                 continue
             with open(e.path) as fh:
-                j = json.loads(fh.read())
+                j = _normalize(json.loads(fh.read()), e.name)
+            if j is None:
+                continue
             if j.get("state") in TERMINAL:
                 _JOB_CACHE[e.name] = (st.st_mtime_ns, st.st_size, j)
                 out.append(dict(j))
@@ -130,13 +176,17 @@ def all_jobs():
 
 def _next_id():
     ids = [int(p.stem) for p in JOBS.glob("*.json") if p.stem.isdigit()]
+    # numbers of removed jobs whose log is still kept count too: a new job never gets an old job's log
+    ids += [int(p.name.split(".")[0]) for p in LOGS.glob("*.log") if p.name.split(".")[0].isdigit()]
     seq = Q / "seq"
     try:
         last = int(seq.read_text())
     except (OSError, ValueError):
         last = 0
     n = max([last] + ids) + 1
-    seq.write_text(str(n))
+    tmp = seq.with_suffix(".tmp")
+    tmp.write_text(str(n))
+    os.replace(tmp, seq)                          # never a half-written number
     return n
 
 
@@ -180,25 +230,38 @@ def _words(seg):
 
 def referenced_files(cmd):
     """Files a command line needs to exist: the script given to bash/sh/python/tclsh/source, ./script, and the file
-    after -source / -f / --tcl / -tclbatch (Vivado, vitis_hls, vitis-run, xsim). `make` -> its Makefile."""
+    after -source / -f / --tcl / -tclbatch (Vivado, vitis_hls, vitis-run, xsim). `make` -> its Makefile.
+    Quote-aware (cmdparse): the text after bash -c / python -c is code, not a file name, and a `cd sub` earlier on the
+    line makes the later files relative to sub."""
+    from . import cmdparse
+    base = "/__job__"
     out = []
-    for seg in _segments(cmd):
-        w = _words(seg)
+    for cm in cmdparse.commands(cmd or "", base):
+        w = cm.argv
         if not w:
             continue
-        if w[0] == "make":
+        prog = w[0]
+        rel = "" if cm.cwd in (None, base) else os.path.relpath(cm.cwd, base) if cm.cwd.startswith(base) else None
+        found = []
+        code = any(re.fullmatch(r"-[a-zA-Z]*[ce]", x) or x in ("-m", "--command", "--eval") for x in w[1:])
+        if prog == "make":
             if "-f" not in w and "-C" not in w:
-                out.append("Makefile")
-        elif w[0] in INTERPRETERS:
+                found.append("Makefile")
+        elif prog in INTERPRETERS and not code:
             args = [x for x in w[1:] if not x.startswith("-")]
-            if args and w[0] not in ("python", "python3") or (args and args[0].endswith(".py")):
-                out.append(args[0])
-        elif w[0].startswith("./"):
-            out.append(w[0])
-        for k, x in enumerate(w[:-1]):
-            if x in FILE_FLAGS and w[0] != "make":
-                out.append(w[k + 1])
-    return [f for f in dict.fromkeys(out) if not any(c in f for c in "$`*?{}")]
+            if args and prog not in ("python", "python3") or (args and args[0].endswith(".py")):
+                found.append(args[0])
+        elif prog.startswith("./"):
+            found.append(prog)
+        if prog != "make":
+            for k, x in enumerate(w[:-1]):
+                if x in FILE_FLAGS:
+                    found.append(w[k + 1])
+        for f in found:
+            if rel is None:
+                continue                                  # after cd to an absolute or unknown folder: not checked
+            out.append(f if not rel or rel == "." or os.path.isabs(f) else os.path.normpath(os.path.join(rel, f)))
+    return [f for f in dict.fromkeys(out) if f and not any(c in f for c in "$`*?{}")]
 
 
 CD_RX = re.compile(r"^\s*cd\s+(\"[^\"]+\"|'[^']+'|[^\s;&|]+)\s*&&\s*(.+)$", re.S)
@@ -378,7 +441,9 @@ def submit(cmd, cwd=None, name=None, **opt):
         # collapse: a newer request with the same key replaces older ones that have not started
         if j.get("collapse_key"):
             for old in all_jobs():
-                if old.get("collapse_key") == j["collapse_key"] and old["state"] in ("queued", "held"):
+                if old.get("collapse_key") == j["collapse_key"] and old["state"] in ("queued", "held") and not (
+                        (os.environ.get("CLAUDECODE") or os.environ.get("MS_BY_AI") or j.get("submitted_by") == "ai")
+                        and old.get("submitted_by") != "ai"):        # an assistant never replaces the user's job
                     old.update(state="cancelled", reason="replaced by a newer request", ended=time.time())
                     save(old)
         jid = _next_id()
@@ -389,14 +454,31 @@ def submit(cmd, cwd=None, name=None, **opt):
                   "depends": [int(x) for x in (opt.get("depends") or [])], "user": os.environ.get("USER", "")})
         if os.environ.get("CLAUDECODE") or os.environ.get("MS_BY_AI"):     # added by an AI coding session
             j.setdefault("submitted_by", "ai")
-        if state == "approval":
+        refuse = safepath.check_patterns(j.get("outputs"), "outputs") + safepath.check_patterns(j.get("temp"), "temp")
+        if j.get("host") and not HOST_RX.match(str(j["host"])):
+            refuse.append(f"invalid host {j['host']!r} (a host name or user@host, not an ssh option)")
+        if j.get("container") and not IMAGE_RX.match(str(j["container"])):
+            refuse.append(f"invalid container image {j['container']!r}")
+        if j.get("submitted_by") == "ai":     # an assistant's jobs never go ahead of the user's or leave the queue's control
+            j["priority"] = min(int(j.get("priority") or 0), 0)
+            j["preempt"] = False
+            if j.get("host"):
+                refuse.append("an AI assistant may not run a job on another host (--host); servers are chosen by the queue")
+            if j.get("container"):
+                refuse.append("an AI assistant may not run a job in a container (--container)")
+            if str(config.get("AI_JOBS_NEED_APPROVAL") or "0") == "1" and state == "queued":
+                state = "approval"
+                j.update(state=state, approval="added by an AI assistant (AI_JOBS_NEED_APPROVAL = 1)")
+        if refuse:
+            j.update(state="failed", reason="refused: " + "; ".join(refuse), ended=time.time(), retried=True)
+        if j["state"] == "approval":
             j["reason"] = f"waiting for your approval: {j['approval']}"
         try:                                    # XILINX_ALLOWED: refused at once, not after waiting in the queue
             from . import versions
             bad = versions.check_text(cmd, cwd)
         except Exception:
             bad = None
-        if bad:
+        if bad and j["state"] != "failed":
             j.update(state="failed", reason=versions.message(bad, cwd), ended=time.time(), retried=True)
         save(j)
     if j["state"] == "approval":
@@ -416,6 +498,16 @@ def runtime(j):
 
 
 # ---------------------------------------------------------------- process helpers
+def pid_info(pid):
+    """(pid, rss bytes, cpu ticks) of one process, or None."""
+    try:
+        st = Path(f"/proc/{pid}/stat").read_text()
+        f = st[st.rfind(")") + 2:].split()
+        return (int(pid), int(f[21]) * os.sysconf("SC_PAGE_SIZE"), int(f[11]) + int(f[12]))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def _session_procs(sid):
     out = []
     for p in Path("/proc").iterdir():
@@ -431,13 +523,44 @@ def _session_procs(sid):
     return out
 
 
-def _alive(pid):
+def boot_id():
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return ""
+
+
+def proc_start(pid):
+    """Start time of a process (clock ticks since boot, /proc/PID/stat field 22), or None."""
+    try:
+        st = Path(f"/proc/{int(pid)}/stat").read_text()
+        return int(st[st.rfind(")") + 2:].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def proc_tag(pid):
+    """What identifies this process beyond its number: the boot and its start time (a PID is reused later)."""
+    return {"boot_id": boot_id(), "pid_start": proc_start(pid)}
+
+
+def _same_proc(pid, j):
+    """Is `pid` still the process the job recorded (not a new process that got the same number)?"""
+    if not j:
+        return True
+    if j.get("boot_id") and j["boot_id"] != boot_id():
+        return False                            # recorded before a reboot: that process is gone
+    want = j.get("pid_start")
+    return want is None or proc_start(pid) == want
+
+
+def _alive(pid, j=None):
     if not pid:
         return False
     try:
         os.kill(pid, 0)
         st = Path(f"/proc/{pid}/stat").read_text()
-        return st[st.rfind(")") + 2] != "Z"
+        return st[st.rfind(")") + 2] != "Z" and _same_proc(pid, j)
     except (OSError, IndexError):
         return False
 
@@ -447,6 +570,8 @@ def signal_job(j, sig):
     sid = j.get("sid") or j.get("pid")
     if not sid:
         return False
+    if j.get("pid") and not _same_proc(j["pid"], j):
+        return False                            # the runner is gone and its number belongs to someone else now
     sent = False
     for pid, _, _ in _session_procs(sid):
         if pid == j.get("pid") and sig != signal.SIGKILL:
@@ -465,7 +590,54 @@ def job_rss(j):
 
 
 # ---------------------------------------------------------------- preconditions
-def check_require(req, cwd):
+_REQ = {}                  # (command, folder) -> {"p": Popen, "t": started, "rc": exit code, "done": time}
+
+
+def _require_cmd(arg, cwd, wait=False):
+    """Run a 'cmd ...' precondition without blocking the scheduler: it starts in the background and its result is
+    used (and kept for REQUIRE_CMD_CACHE_S seconds, default 30) once it has finished. Returns True/False, or None
+    while it still runs."""
+    key = (arg, cwd)
+    now = time.time()
+    e = _REQ.get(key)
+    ttl = float(config.num("REQUIRE_CMD_CACHE_S") or 30)
+    if e and e.get("rc") is not None and now - e["done"] < ttl:
+        return e["rc"] == 0
+    if e and e.get("p") is not None:
+        rc = e["p"].poll()
+        if rc is None and now - e["t"] > 60:
+            try:
+                os.killpg(e["p"].pid, signal.SIGKILL)
+            except OSError:
+                pass
+            rc = -9
+        if rc is None and not wait:
+            return None
+        if rc is None:
+            try:
+                rc = e["p"].wait(timeout=max(1, 60 - (now - e["t"])))
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(e["p"].pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                rc = -9
+        _REQ[key] = {"p": None, "rc": rc, "done": time.time()}
+        return rc == 0
+    try:
+        p = subprocess.Popen(arg, shell=True, cwd=cwd if os.path.isdir(cwd) else None, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        _REQ[key] = {"p": None, "rc": 127, "done": now}
+        return False
+    _REQ[key] = {"p": p, "t": now, "rc": None}
+    if len(_REQ) > 500:                              # forget old results
+        for k in [k for k, v in _REQ.items() if v.get("p") is None and now - v.get("done", now) > ttl][:250]:
+            _REQ.pop(k, None)
+    return _require_cmd(arg, cwd, wait) if wait else None
+
+
+def check_require(req, cwd, wait=False):
     """(ok, reason). Forms: 'mounted PATH', 'exists PATH', 'free_gb PATH N', 'cmd SHELL'."""
     for r in req or []:
         kind, _, arg = str(r).strip().partition(" ")
@@ -486,11 +658,10 @@ def check_require(req, cwd):
             except ValueError:
                 return False, f"bad require: {r}"
         elif kind == "cmd":
-            try:
-                if subprocess.run(arg, shell=True, cwd=cwd if os.path.isdir(cwd) else None, timeout=60,
-                                  capture_output=True).returncode != 0:
-                    return False, f"check failed: {arg}"
-            except (OSError, subprocess.TimeoutExpired):
+            r_ = _require_cmd(arg, cwd, wait)
+            if r_ is None:
+                return False, f"checking: {arg}"
+            if not r_:
                 return False, f"check failed: {arg}"
         else:
             return False, f"unknown require: {r}"
@@ -518,12 +689,18 @@ def free_gpus():
 
 
 # ---------------------------------------------------------------- the runner (one per job)
+HOST_RX = re.compile(r"^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9_.:-]*$")
+IMAGE_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./:@-]*$")
+
+
 def build_command(j):
     """argv that runs the job's command with nice, memory limit, container or remote host."""
     if j.get("remote"):                    # Slurm cluster: a small local process uploads, follows and downloads
         return [sys.executable, str(config.MS / "bin" / "ms"), "remote", "_run", str(j["id"])]
     cmd = j["cmd"]
     if j.get("container"):
+        if not IMAGE_RX.match(str(j["container"])):
+            raise ValueError(f"invalid container image {j['container']!r}")
         uid, gid = os.getuid(), os.getgid()
         mem = f"--memory={int(float(j['mem_gb']) * 1.25 * 1024)}m" if j.get("limit_memory") else ""
         cmd = (f"docker run --rm --init -u {uid}:{gid} -v {shlex.quote(j['cwd'])}:{shlex.quote(j['cwd'])} "
@@ -531,7 +708,9 @@ def build_command(j):
     if j.get("host"):
         envs = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in (j.get("env") or {}).items())
         remote = "cd " + shlex.quote(j["cwd"]) + " && " + (envs + " " if envs else "") + cmd
-        cmd = "ssh -o BatchMode=yes " + shlex.quote(j["host"]) + " " + shlex.quote(remote)
+        if not HOST_RX.match(str(j["host"])):         # never an ssh option (-oProxyCommand=...)
+            raise ValueError(f"invalid host {j['host']!r}")
+        cmd = "ssh -o BatchMode=yes -- " + shlex.quote(j["host"]) + " " + shlex.quote(remote)
     argv = ["nice", "-n", str(int(j.get("nice", 10)))] if j.get("nice") else []
     if j.get("cpus") and shutil.which("taskset") and not j.get("host") and not j.get("container"):
         argv += ["taskset", "-c", ",".join(map(str, j["cpus"]))]
@@ -541,6 +720,21 @@ def build_command(j):
         argv = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit=msq-{j['id']}-{j['attempt']}",
                 "-p", f"MemoryMax={lim}", "-p", "MemorySwapMax=0"] + argv
     return argv
+
+
+def allow_swap(j, on):
+    """Jobs run with MemorySwapMax=0 (a job that swaps slows the whole machine). While the queue has paused a job
+    because RAM ran low, its scope may use swap, so the kernel can move the stopped job's memory out and the RAM is
+    really freed (a stopped process otherwise keeps every page). Without swap on the machine this changes nothing."""
+    if not j.get("limit_memory", True) or j.get("container") or j.get("host") or j.get("remote") or not cgroup_ok():
+        return False
+    unit = f"msq-{j['id']}-{j.get('attempt', 1)}.scope"
+    try:
+        return subprocess.run(["systemctl", "--user", "set-property", "--runtime", unit,
+                               f"MemorySwapMax={'infinity' if on else '0'}"],
+                              capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def cgroup_ok():
@@ -715,7 +909,7 @@ def _launch(j, gpu_ids=None, keep_start=False):
     p = subprocess.Popen([sys.executable, str(config.MS / "bin" / "ms"), "q", "_exec", str(j["id"])],
                          stdin=subprocess.DEVNULL, stdout=devnull, stderr=devnull, start_new_session=True,
                          env=dict(os.environ, MY_SYSTEM=str(config.MS)))
-    update(j["id"], pid=p.pid, sid=p.pid)
+    update(j["id"], pid=p.pid, sid=p.pid, **proc_tag(p.pid))
     return p.pid
 
 
@@ -739,7 +933,7 @@ def server_side_failure(j):
 def temp_limits():
     """(limit, start_below, resume_below) in °C from MAX_TEMP_C, or None when off."""
     try:
-        lim = float(config.get("MAX_TEMP_C") or 0)
+        lim = config.num("MAX_TEMP_C")
     except (TypeError, ValueError):
         lim = 0
     if lim <= 0:
@@ -889,7 +1083,7 @@ def explain(jid):
         st = {d: (byid.get(d) or {}).get("state", "missing") for d in j["depends"]}
         out.append((sch.deps_ready(j, byid), "dependencies", ", ".join(f"#{d} {v}" for d, v in st.items())))
     if j.get("require"):
-        ok, why = check_require(j["require"], j["cwd"])
+        ok, why = check_require(j["require"], j["cwd"], wait=True)
         out.append((ok, "preconditions", why or "all met"))
     if j.get("when_idle"):
         out.append((sch.idle(), "idle machine", "idle" if sch.idle() else "not idle (load or tracked jobs)"))
@@ -929,6 +1123,26 @@ def explain(jid):
     return out
 
 
+def by_ai():
+    """True inside an AI coding session (Claude Code sets CLAUDECODE; MS_BY_AI for others)."""
+    return bool(os.environ.get("CLAUDECODE") or os.environ.get("MS_BY_AI"))
+
+
+def ai_refusal(j, what="change"):
+    """Why an AI session may not touch job `j` (None when it may): only jobs an assistant added itself."""
+    if by_ai() and j and j.get("submitted_by") != "ai":
+        return (f"job {j['id']} was added by the user: an AI assistant may only {what} jobs it added itself "
+                f"(ask the user to do it)")
+    return None
+
+
+def _refuse(j, what):
+    why = ai_refusal(j, what)
+    if why:
+        print(f"refused: {why}", file=sys.stderr)
+    return why
+
+
 def edit(jid, **kw):
     """Change a job that has not started yet (pueue edit). Returns (ok, message)."""
     allowed = {"cmd", "name", "mem_gb", "cores", "priority", "timeout_s", "cwd", "env", "group", "labels", "retries", "nice",
@@ -942,6 +1156,11 @@ def edit(jid, **kw):
             return False, f"no job {jid}"
         if j["state"] not in ("queued", "held", "approval"):
             return False, f"job {jid} is {j['state']} — only waiting jobs can be edited (use ms q clone)"
+        why = ai_refusal(j, "edit")
+        if why:
+            return False, why
+        if by_ai() and "priority" in kw:            # never ahead of the user's jobs
+            kw["priority"] = min(int(kw["priority"]), 0)
         if "env" in kw:
             kw["env"] = dict(j.get("env") or {}, **kw["env"])
         if "timeout_s" in kw:
@@ -1306,6 +1525,7 @@ class Scheduler:
             victim = sorted(cands, key=lambda j: (int(j.get("priority") or 0), -(j.get("started") or 0)))[0]
             if len(running) > 1 or cap["avail"] < cap["reserve"] * 0.3:
                 signal_job(victim, signal.SIGSTOP)
+                allow_swap(victim, True)          # a stopped job keeps its RAM; with swap allowed it can be paged out
                 update(victim["id"], state="suspended", suspended_at=now,
                        reason="paused: RAM almost full" + (" (the machine was thrashing)" if thrash else ""))
                 told = self.__dict__.setdefault("_paused_told", {})
@@ -1331,6 +1551,7 @@ class Scheduler:
                     x["state"] == "queued" and x.get("preempt") and int(x.get("priority") or 0) > int(s.get("priority") or 0)
                     for x in jobs)
             if ok:
+                allow_swap(s, False)
                 signal_job(s, signal.SIGCONT)
                 update(s["id"], state="running", reason="resumed")
                 self.last_action = now
@@ -1396,177 +1617,199 @@ class Scheduler:
         short = float(config.num("QUEUE_BACKFILL_MIN") or 0) * 60
         prefer_on = bool(rms) and not pause.paused("remote") and any(r["offload"] == "prefer" for r in rms.values())
         for j in ready:
-            if slots <= 0 and not j.get("remote") and not prefer_on:
-                continue                   # no local slot; a server job (or one that may go to one) can still start
-            g = j.get("group")
-            if g and g in glim and gcount.get(g, 0) >= glim[g]:
-                msg = f"waiting: group {g} already runs {glim[g]} job(s)"
-                if j.get("reason") != msg:
-                    update(j["id"], reason=msg)
-                continue
-            # late binding: placeholders from earlier steps, conditions, fan-out, sub-flows, shared cache
-            act = flow.before_start(self, j, byid)
-            if act != "go":
-                continue
-            j = load(j["id"])
-            if (j.get("inputs") or j.get("outputs")) and j.get("incremental", True) and not j.get("force") and up_to_date(j):
-                update(j["id"], state="cached", reason="up to date (same command, parameters and inputs)", ended=now)
-                continue
-            if (not j.get("remote") and rms and not pause.paused("remote")
-                    and any(r["offload"] == "prefer" for r in rms.values())):
-                from . import remote as RM     # offload = prefer: the server first, this machine as fallback
-                target, note = RM.prefer_target(j, all_jobs())
-                if target:
-                    update(j["id"], remote=target, remote_auto=True, start_note=note)
-                    j = load(j["id"])
-                elif note and j.get("prefer_note") != f"not sent: {note}":
-                    update(j["id"], prefer_note=f"not sent: {note}")
-            if slots <= 0 and not j.get("remote"):
-                continue
-            if j.get("remote") and pause.paused("remote"):
-                msg = "waiting: sending jobs to servers is paused (ms resume remote)"
-                if j.get("reason") != msg:
-                    update(j["id"], reason=msg)
-                continue
-            if j.get("remote"):                # runs on a server: local CPU/RAM/pressure do not matter
-                from . import remote as RM
-                try:
-                    rmt = RM.get(j["remote"])
-                except KeyError as e:
-                    update(j["id"], state="failed", ended=now, reason=str(e).strip("'\""))
+            try:
+                if slots <= 0 and not j.get("remote") and not prefer_on:
+                    continue                   # no local slot; a server job (or one that may go to one) can still start
+                g = j.get("group")
+                if g and g in glim and gcount.get(g, 0) >= glim[g]:
+                    msg = f"waiting: group {g} already runs {glim[g]} job(s)"
+                    if j.get("reason") != msg:
+                        update(j["id"], reason=msg)
+                    continue
+                # late binding: placeholders from earlier steps, conditions, fan-out, sub-flows, shared cache
+                act = flow.before_start(self, j, byid)
+                if act != "go":
+                    continue
+                j = load(j["id"])
+                if (j.get("inputs") or j.get("outputs")) and j.get("incremental", True) and not j.get("force") and up_to_date(j):
+                    update(j["id"], state="cached", reason="up to date (same command, parameters and inputs)", ended=now)
+                    continue
+                if (not j.get("remote") and rms and not pause.paused("remote")
+                        and any(r["offload"] == "prefer" for r in rms.values())):
+                    from . import remote as RM     # offload = prefer: the server first, this machine as fallback
+                    target, note = RM.prefer_target(j, all_jobs())
+                    if target:
+                        update(j["id"], remote=target, remote_auto=True, start_note=note)
+                        j = load(j["id"])
+                    elif note and j.get("prefer_note") != f"not sent: {note}":
+                        update(j["id"], prefer_note=f"not sent: {note}")
+                if slots <= 0 and not j.get("remote"):
+                    continue
+                if j.get("remote") and pause.paused("remote"):
+                    msg = "waiting: sending jobs to servers is paused (ms resume remote)"
+                    if j.get("reason") != msg:
+                        update(j["id"], reason=msg)
+                    continue
+                if j.get("remote"):                # runs on a server: local CPU/RAM/pressure do not matter
+                    from . import remote as RM
+                    try:
+                        rmt = RM.get(j["remote"])
+                    except KeyError as e:
+                        update(j["id"], state="failed", ended=now, reason=str(e).strip("'\""))
+                        continue
+                    ok, why = check_require(j.get("require"), j["cwd"])
+                    if not ok:
+                        if j.get("reason") != f"waiting: {why}":
+                            update(j["id"], reason=f"waiting: {why}")
+                        continue
+                    fw = RM.full(j["remote"], rmt, j, all_jobs())
+                    if fw:
+                        msg = f"waiting: {fw}"
+                        if j.get("reason") != msg:
+                            update(j["id"], reason=msg)
+                        continue
+                    _launch(load(j["id"]))
+                    self.last_start = now
+                    continue
+                if not why_p and self.io_since and now - self.last_start < 300:
+                    why_p = "waiting: the disks are still overloaded — starting one job every 5 minutes"
+                if why_p:                      # under pressure: only work that needs no CPU/RAM gets through (above)
+                    if j.get("reason") != why_p:
+                        update(j["id"], reason=why_p)
                     continue
                 ok, why = check_require(j.get("require"), j["cwd"])
                 if not ok:
                     if j.get("reason") != f"waiting: {why}":
                         update(j["id"], reason=f"waiting: {why}")
                     continue
-                fw = RM.full(j["remote"], rmt, j, all_jobs())
-                if fw:
-                    msg = f"waiting: {fw}"
-                    if j.get("reason") != msg:
-                        update(j["id"], reason=msg)
+                if j.get("when_idle") and not self.idle():
+                    if j.get("reason") != "waiting for an idle machine":
+                        update(j["id"], reason="waiting for an idle machine")
                     continue
-                _launch(load(j["id"]))
-                self.last_start = now
-                continue
-            if not why_p and self.io_since and now - self.last_start < 300:
-                why_p = "waiting: the disks are still overloaded — starting one job every 5 minutes"
-            if why_p:                      # under pressure: only work that needs no CPU/RAM gets through (above)
-                if j.get("reason") != why_p:
-                    update(j["id"], reason=why_p)
-                continue
-            ok, why = check_require(j.get("require"), j["cwd"])
-            if not ok:
-                if j.get("reason") != f"waiting: {why}":
-                    update(j["id"], reason=f"waiting: {why}")
-                continue
-            if j.get("when_idle") and not self.idle():
-                if j.get("reason") != "waiting for an idle machine":
-                    update(j["id"], reason="waiting for an idle machine")
-                continue
-            ok, why = resources.fits(j, jobs + [x for x in running if x not in jobs], res_def)
-            if not ok:
-                if j.get("reason") != why:
-                    update(j["id"], reason=why)
-                continue
-            if next_res is not None and j.get("respect_reservations", True):
-                m = capacity.typical_minutes(capacity.profiles().get(j.get("tool") or "", {}))
-                if m and m > next_res:
-                    msg = f"waiting: would run into a reserved window in {int(next_res)} min"
-                    if j.get("reason") != msg:
-                        update(j["id"], reason=msg)
+                ok, why = resources.fits(j, jobs + [x for x in running if x not in jobs], res_def)
+                if not ok:
+                    if j.get("reason") != why:
+                        update(j["id"], reason=why)
                     continue
-            if j.get("disk_gb"):
-                path = j.get("disk_path") or j["cwd"]
-                d = probes.disk(path) or probes.disk(os.path.dirname(path)) or probes.disk("/")
-                if d and d[1] - disk_reserved.get(path, 0) * GiB < float(j["disk_gb"]) * GiB:
-                    update(j["id"], reason=f"waiting for {j['disk_gb']} GB free disk on {path}")
-                    continue
-            need_t = min(max(1.0, float(j["cores"])), cap["threads"] * 0.75)
-            need_m = float(j["mem_gb"]) * GiB
-            gpu_ids = None
-            if int(j.get("gpus") or 0):
-                gpus = free_gpus() if gpus is None else gpus
-                if len(gpus) < int(j["gpus"]):
-                    update(j["id"], reason="waiting for a free GPU" if shutil.which("nvidia-smi") else "no usable GPU on this machine")
-                    continue
-                gpu_ids, gpus = gpus[:int(j["gpus"])], gpus[int(j["gpus"]):]
-            # CPU is shared gracefully (jobs run niced, just slower); RAM is not. A job that has waited long enough
-            # for cores while its memory is free starts once half of its cores are free.
-            patience = float(config.num("QUEUE_CPU_PATIENCE_MIN") or 0) * 60
-            waited = now - _wait_start(j)
-            patient = (patience and free_m >= need_m and free_t < need_t and waited >= patience
-                       and free_t >= max(1.0, need_t * 0.5))
-            if protect and (free_t >= need_t or patient) and free_m >= need_m:
-                pj, pt, pm = protect
-                fits_beside = free_t - need_t >= pt and free_m - need_m >= pm
-                if not fits_beside and not self.backfill_ok(j, short, running, now):
-                    msg = f"waiting: keeping room for #{pj['id']} (waiting {int((now - _wait_start(pj)) / 60)} min)"
-                    if j.get("reason") != msg:
-                        update(j["id"], reason=msg)
-                    continue
-            if (free_t >= need_t or patient) and free_m >= need_m:
-                upd = {"slot": resources.free_slot(all_jobs())}
-                if patient:
-                    upd["start_note"] = (f"started with {free_t:.0f} of {need_t:.0f} cores free after waiting "
-                                         f"{waited / 60:.0f} min (its RAM was free; it runs niced, only slower)")
-                if config.num("QUEUE_PIN_CPUS"):
-                    upd["cpus"] = pick_cpus(need_t, running)
-                update(j["id"], **upd)
-                _launch(load(j["id"]), gpu_ids)
-                running.append(load(j["id"]))
-                slots -= 1
-                free_t -= need_t
-                free_m -= need_m
-                if g:
-                    gcount[g] = gcount.get(g, 0) + 1
+                if next_res is not None and j.get("respect_reservations", True):
+                    m = capacity.typical_minutes(capacity.profiles().get(j.get("tool") or "", {}))
+                    if m and m > next_res:
+                        msg = f"waiting: would run into a reserved window in {int(next_res)} min"
+                        if j.get("reason") != msg:
+                            update(j["id"], reason=msg)
+                        continue
                 if j.get("disk_gb"):
-                    disk_reserved[j.get("disk_path") or j["cwd"]] = disk_reserved.get(j.get("disk_path") or j["cwd"], 0) + float(j["disk_gb"])
-                self.last_start = now
-                if self.delay:
-                    return            # one start per delay period
-                continue
-            why = "RAM" if free_m < need_m else "CPU"
-            msg = f"waiting for {why} ({need_m / GiB:.1f} GB, {need_t:.1f} cores needed)"
-            if j.get("reason") != msg:
-                update(j["id"], reason=msg)
-            if rms and not pause.paused("remote"):   # busy here: may it run on a remote server instead?
-                from . import remote as RM
-                target = RM.offload_target(j, all_jobs(), waited, cap)
-                if target:
-                    update(j["id"], remote=target, remote_auto=True,
-                           start_note=f"sent to {target}: this machine had no room ({why}) after {waited / 60:.0f} min")
-                    _launch(load(j["id"]))
+                    path = j.get("disk_path") or j["cwd"]
+                    d = probes.disk(path) or probes.disk(os.path.dirname(path)) or probes.disk("/")
+                    if d and d[1] - disk_reserved.get(path, 0) * GiB < float(j["disk_gb"]) * GiB:
+                        update(j["id"], reason=f"waiting for {j['disk_gb']} GB free disk on {path}")
+                        continue
+                need_t = min(max(1.0, float(j["cores"])), cap["threads"] * 0.75)
+                need_m = float(j["mem_gb"]) * GiB
+                gpu_ids = None
+                if int(j.get("gpus") or 0):
+                    gpus = free_gpus() if gpus is None else gpus
+                    if len(gpus) < int(j["gpus"]):
+                        update(j["id"], reason="waiting for a free GPU" if shutil.which("nvidia-smi") else "no usable GPU on this machine")
+                        continue
+                    gpu_ids, gpus = gpus[:int(j["gpus"])], gpus[int(j["gpus"]):]
+                # CPU is shared gracefully (jobs run niced, just slower); RAM is not. A job that has waited long enough
+                # for cores while its memory is free starts once half of its cores are free.
+                patience = float(config.num("QUEUE_CPU_PATIENCE_MIN") or 0) * 60
+                waited = now - _wait_start(j)
+                patient = (patience and free_m >= need_m and free_t < need_t and waited >= patience
+                           and free_t >= max(1.0, need_t * 0.5))
+                if protect and (free_t >= need_t or patient) and free_m >= need_m:
+                    pj, pt, pm = protect
+                    fits_beside = free_t - need_t >= pt and free_m - need_m >= pm
+                    if not fits_beside and not self.backfill_ok(j, short, running, now):
+                        msg = f"waiting: keeping room for #{pj['id']} (waiting {int((now - _wait_start(pj)) / 60)} min)"
+                        if j.get("reason") != msg:
+                            update(j["id"], reason=msg)
+                        continue
+                if (free_t >= need_t or patient) and free_m >= need_m:
+                    upd = {"slot": resources.free_slot(all_jobs())}
+                    if patient:
+                        upd["start_note"] = (f"started with {free_t:.0f} of {need_t:.0f} cores free after waiting "
+                                             f"{waited / 60:.0f} min (its RAM was free; it runs niced, only slower)")
+                    if config.num("QUEUE_PIN_CPUS"):
+                        upd["cpus"] = pick_cpus(need_t, running)
+                    update(j["id"], **upd)
+                    _launch(load(j["id"]), gpu_ids)
+                    running.append(load(j["id"]))
+                    slots -= 1
+                    free_t -= need_t
+                    free_m -= need_m
+                    if g:
+                        gcount[g] = gcount.get(g, 0) + 1
+                    if j.get("disk_gb"):
+                        disk_reserved[j.get("disk_path") or j["cwd"]] = disk_reserved.get(j.get("disk_path") or j["cwd"], 0) + float(j["disk_gb"])
                     self.last_start = now
+                    if self.delay:
+                        return            # one start per delay period
                     continue
-            key, val = ("max_free_t", free_t) if why == "CPU" else ("max_free_gb", free_m / GiB)
-            if val > float(j.get(key) if j.get(key) is not None else -1) + 0.5:
-                update(j["id"], **{key: round(max(0.0, val), 1)})
-            # keep room only where it helps: when the missing CPU/RAM is held by other queue jobs that will finish.
-            # Missing cores used by programs outside the queue would block the whole queue for nothing.
-            q_run = [r for r in running if r["state"] == "running" and not r.get("remote")]
-            q_t = sum(float(r.get("cores") or 0) for r in q_run)
-            q_m = sum(float(r.get("mem_gb") or 0) * GiB for r in q_run)
-            helps = (q_m >= need_m - free_m) if why == "RAM" else (q_t >= need_t - free_t)
-            # Room kept for a job only helps when no job ahead of it in the order also waits: freed room goes to the
-            # jobs ahead first, so holding it back from the jobs behind would only leave it empty (after `ms q edit
-            # --priority 0` a big job behind a long sweep blocked every small job for the whole sweep).
-            if (protect is None and not waiting_ahead and starve and waited >= starve and helps
-                    and not self.served_recently(j, need_t, need_m, running, now, starve)):
-                protect = (j, need_t, need_m)
-            waiting_ahead = True
-            if j.get("preempt") and why == "CPU" and now - self.last_action > 30:
-                exempt = float(config.num("QUEUE_PREEMPT_EXEMPT_MIN") or 0) * 60
-                low = sorted([r for r in running if r["state"] == "running" and not r.get("remote")
-                              and int(r.get("priority") or 0) < int(j.get("priority") or 0)
-                              and now - (r.get("started") or now) >= exempt],
-                             key=lambda r: (int(r.get("priority") or 0), -(r.get("started") or 0)))
-                if low:
-                    v = low[0]
-                    signal_job(v, signal.SIGSTOP)
-                    update(v["id"], state="suspended", reason=f"paused for higher-priority job #{j['id']}")
-                    self.last_action = now
-                    return
+                why = "RAM" if free_m < need_m else "CPU"
+                msg = f"waiting for {why} ({need_m / GiB:.1f} GB, {need_t:.1f} cores needed)"
+                if j.get("reason") != msg:
+                    update(j["id"], reason=msg)
+                if rms and not pause.paused("remote"):   # busy here: may it run on a remote server instead?
+                    from . import remote as RM
+                    target = RM.offload_target(j, all_jobs(), waited, cap)
+                    if target:
+                        update(j["id"], remote=target, remote_auto=True,
+                               start_note=f"sent to {target}: this machine had no room ({why}) after {waited / 60:.0f} min")
+                        _launch(load(j["id"]))
+                        self.last_start = now
+                        continue
+                key, val = ("max_free_t", free_t) if why == "CPU" else ("max_free_gb", free_m / GiB)
+                if val > float(j.get(key) if j.get(key) is not None else -1) + 0.5:
+                    update(j["id"], **{key: round(max(0.0, val), 1)})
+                # keep room only where it helps: when the missing CPU/RAM is held by other queue jobs that will finish.
+                # Missing cores used by programs outside the queue would block the whole queue for nothing.
+                q_run = [r for r in running if r["state"] == "running" and not r.get("remote")]
+                q_t = sum(float(r.get("cores") or 0) for r in q_run)
+                q_m = sum(float(r.get("mem_gb") or 0) * GiB for r in q_run)
+                helps = (q_m >= need_m - free_m) if why == "RAM" else (q_t >= need_t - free_t)
+                # Room kept for a job only helps when no job ahead of it in the order also waits: freed room goes to the
+                # jobs ahead first, so holding it back from the jobs behind would only leave it empty (after `ms q edit
+                # --priority 0` a big job behind a long sweep blocked every small job for the whole sweep).
+                if (protect is None and not waiting_ahead and starve and waited >= starve and helps
+                        and not self.served_recently(j, need_t, need_m, running, now, starve)):
+                    protect = (j, need_t, need_m)
+                waiting_ahead = True
+                if j.get("preempt") and why == "CPU" and now - self.last_action > 30:
+                    exempt = float(config.num("QUEUE_PREEMPT_EXEMPT_MIN") or 0) * 60
+                    low = sorted([r for r in running if r["state"] == "running" and not r.get("remote")
+                                  and int(r.get("priority") or 0) < int(j.get("priority") or 0)
+                                  and now - (r.get("started") or now) >= exempt],
+                                 key=lambda r: (int(r.get("priority") or 0), -(r.get("started") or 0)))
+                    if low:
+                        v = low[0]
+                        signal_job(v, signal.SIGSTOP)
+                        update(v["id"], state="suspended", reason=f"paused for higher-priority job #{j['id']}")
+                        self.last_action = now
+                        return
+            except Exception as e:        # one bad job never stops the others from starting
+                self.job_error(j, e)
+
+    def job_error(self, j, e):
+        """An error while looking at one job: log it, and after 3 in a row fail that job with the reason."""
+        jid = j.get("id") if isinstance(j, dict) else None
+        errs = getattr(self, "_job_errs", {})
+        self._job_errs = errs
+        errs[jid] = errs.get(jid, 0) + 1
+        try:
+            with open(Q / "scheduler-errors.log", "a") as f:
+                f.write(f"{time.strftime('%F %T')} job {jid}: {type(e).__name__}: {e}\n")
+        except OSError:
+            pass
+        if jid is not None and errs[jid] >= 3:
+            errs.pop(jid, None)
+            try:
+                update(jid, state="failed", ended=time.time(), retried=True,
+                       reason=f"the scheduler could not start it: {type(e).__name__}: {e}")
+            except Exception:
+                pass
 
     def remind_paused(self, jobs, now):
         """A job you paused (ms q suspend) keeps its RAM: say so after SUSPEND_REMIND_H hours, then once a day."""
@@ -1600,7 +1843,7 @@ class Scheduler:
                 break
         now = time.time()
         for j in all_jobs():              # runners that died without writing a result
-            if j["state"] in ACTIVE and j.get("pid") and not _alive(j["pid"]):
+            if j["state"] in ACTIVE and j.get("pid") and not _alive(j["pid"], j):
                 time.sleep(0.3)
                 k = load(j["id"])
                 if k and k["state"] in ACTIVE:
@@ -1616,7 +1859,7 @@ class Scheduler:
                                                                                        "(it had not been submitted yet)")
                     else:
                         update(j["id"], state="failed", ended=now, reason="runner stopped unexpectedly")
-            elif j["state"] == "cancelled" and not j.get("ended") and j.get("pid") and not _alive(j["pid"]):
+            elif j["state"] == "cancelled" and not j.get("ended") and j.get("pid") and not _alive(j["pid"], j):
                 update(j["id"], ended=now)
         jobs = all_jobs()
         if self.delay and jobs:           # successes slowly shrink an automatically raised start delay
@@ -1633,7 +1876,12 @@ class Scheduler:
         jobs = all_jobs()
         byid = {j["id"]: j for j in jobs}
         cap = self.capacity(jobs)
-        if not self.pressure(jobs, cap, now):
+        try:
+            busy = self.pressure(jobs, cap, now)
+        except Exception as e:            # a fault in the RAM/heat guard must not stop new jobs for ever
+            self.job_error({"id": None}, e)
+            busy = False
+        if not busy:
             self.start_jobs(jobs, byid, cap, now)
         check_stuck = time.time() - getattr(self, "_stuck_t", 0) >= 60
         if check_stuck:
@@ -1679,8 +1927,14 @@ class Scheduler:
             try:
                 self.tick()
             except Exception as e:  # keep scheduling whatever happens
-                DAEMON.write_text(json.dumps({"pid": os.getpid(), "t": time.time(), "error": f"{type(e).__name__}: {e}"}))
+                err = f"{type(e).__name__}: {e}"
+                DAEMON.write_text(json.dumps({"pid": os.getpid(), "t": time.time(), "error": err}))
+                self._tick_errs = getattr(self, "_tick_errs", 0) + 1
+                if self._tick_errs == 20:          # about a minute of failing ticks: tell the user once
+                    self.notify("Queue scheduler error", f"every scheduler round fails: {err[:200]} "
+                                "(see ms q, ~/My_System/state/queue/daemon.json)", "high", "warning")
             else:
+                self._tick_errs = 0
                 DAEMON.write_text(json.dumps({"pid": os.getpid(), "t": time.time()}))
             if time.time() - last_sched > 55:
                 last_sched = time.time()
@@ -1713,7 +1967,7 @@ def daemon_state():
 # ---------------------------------------------------------------- control
 def cancel(jid, reason="cancelled by user"):
     j = load(jid)
-    if not j or j["state"] in TERMINAL:
+    if not j or j["state"] in TERMINAL or _refuse(j, "cancel"):
         return False
     if j["state"] in ACTIVE:
         update(jid, state="cancelled", reason=reason, cancel_reason=reason)
@@ -1742,7 +1996,7 @@ def release(jid):
 
 def suspend(jid):
     j = load(jid)
-    if j and j["state"] == "running":
+    if j and j["state"] == "running" and not _refuse(j, "pause"):
         signal_job(j, signal.SIGSTOP)
         update(jid, state="suspended", reason="paused by user", suspended_at=time.time(), reminded_at=None)
         return True
@@ -1751,7 +2005,7 @@ def suspend(jid):
 
 def resume(jid):
     j = load(jid)
-    if j and j["state"] == "suspended":
+    if j and j["state"] == "suspended" and not _refuse(j, "resume"):
         signal_job(j, signal.SIGCONT)
         update(jid, state="running", reason="resumed by user")
         return True
@@ -1760,7 +2014,7 @@ def resume(jid):
 
 def retry(jid):
     j = load(jid)
-    if j and j["state"] in TERMINAL:
+    if j and j["state"] in TERMINAL and not _refuse(j, "retry"):
         update(jid, state="queued", attempt=j["attempt"] + 1, started=None, ended=None, rc=None, reason="retried by user",
                retried=False, oom=False)
         return True
@@ -1782,6 +2036,9 @@ def clone(jid, **changes):
 
 def approve(jid, ok=True):
     j = load(jid)
+    if by_ai():
+        print("refused: only the user approves jobs", file=sys.stderr)
+        return False
     if j and j["state"] == "approval":
         if ok:
             update(jid, state="queued", reason="approved", approved_at=time.time())
@@ -1793,13 +2050,16 @@ def approve(jid, ok=True):
 
 def top(jid):
     """Move a waiting job to the front of the queue (task-spooler -u, scontrol top)."""
+    if by_ai():
+        print("refused: an AI assistant cannot move jobs to the front of the queue", file=sys.stderr)
+        return False
     mx = max([int(j.get("order") or 0) for j in all_jobs()] + [0])
     return update(jid, order=mx + 1) is not None
 
 
 def requeue(jid):
     j = load(jid)
-    if not j:
+    if not j or _refuse(j, "re-queue"):
         return False
     if j["state"] in ACTIVE:
         cancel(jid)
@@ -1840,11 +2100,17 @@ def history(days=7, state=None, name=None):
 
 
 def set_priority(jid, p):
-    return update(jid, priority=int(p)) is not None
+    j = load(jid)
+    if not j or _refuse(j, "re-prioritise"):
+        return False
+    return update(jid, priority=min(int(p), 0) if by_ai() else int(p)) is not None
 
 
 def clear(older_than_days=0):
     n = 0
+    if by_ai():                                  # the job history is the user's record
+        print("refused: an AI assistant cannot clear the job history", file=sys.stderr)
+        return 0
     for j in all_jobs():
         if j["state"] in TERMINAL and time.time() - (j.get("ended") or j["created"]) >= older_than_days * 86400:
             if (j.get("flow") or {}).get("id") and older_than_days == 0 and time.time() - (j.get("ended") or 0) < 60:

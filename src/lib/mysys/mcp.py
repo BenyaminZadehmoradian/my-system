@@ -257,18 +257,34 @@ TOOLS = {
 }
 
 
+SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
+
+
+def _err(mid, code, text):
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": text}}
+
+
 def handle(msg):
+    if not isinstance(msg, dict):
+        return _err(None, -32600, "invalid request: expected one JSON object")
     mid, method = msg.get("id"), msg.get("method")
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    if not isinstance(method, str):
+        return _err(mid, -32600, "invalid request: no method") if mid is not None else None
     if method == "initialize":
-        return {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": msg.get("params", {}).get("protocolVersion", PROTOCOL),
+        want = params.get("protocolVersion")
+        ver = want if want in SUPPORTED else PROTOCOL       # a version we know, not an echo of anything
+        return {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": ver,
                 "capabilities": {"tools": {}}, "serverInfo": {"name": "my-system", "version": __import__("mysys").__version__}}}
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": mid, "result": {"tools": [
             {"name": n, "description": d, "inputSchema": {"type": "object", "properties": p, "required": r}}
             for n, (_, d, p, r) in TOOLS.items()]}}
     if method == "tools/call":
-        name = msg["params"]["name"]
-        args = msg["params"].get("arguments") or {}
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        if name not in TOOLS or not isinstance(args, dict):
+            return _err(mid, -32602, f"unknown tool or bad arguments: {name!r}")
         try:
             fn = TOOLS[name][0]
             text = fn(**args)
@@ -290,8 +306,13 @@ def serve():
         try:
             msg = json.loads(line)
         except ValueError:
-            continue
-        out = handle(msg)
-        if out is not None:
+            out = _err(None, -32700, "parse error")
+        else:
+            try:
+                out = [o for o in (handle(m) for m in msg) if o is not None] if isinstance(msg, list) and msg \
+                    else handle(msg)
+            except Exception as e:                # never let one message end the server
+                out = _err(msg.get("id") if isinstance(msg, dict) else None, -32603, f"internal error: {e}")
+        if out:
             sys.stdout.write(json.dumps(out) + "\n")
             sys.stdout.flush()

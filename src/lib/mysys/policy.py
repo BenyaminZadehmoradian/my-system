@@ -23,6 +23,23 @@ def rule_path(p):
     return "/" + p if p.startswith("/") else p
 
 
+def secret_paths():
+    """Files with passwords, keys or tokens: never read by an AI session (Read tool, shell, or a queued job)."""
+    st = str(config.STATE)
+    return ["~/.ssh", "~/.gnupg", f"{st}/borg-key-backup.txt", f"{st}/borg-passphrase", f"{st}/ntfy_topic", f"{st}/secrets.env",
+            f"{st}/queue/webhook_token", f"{st}/remote", "~/.netrc", "~/.config/gh/hosts.yml",
+            "~/.git-credentials", "~/.config/git/credentials", "~/.docker/config.json"]
+
+
+def secret_rules():
+    out = []
+    for p in secret_paths():
+        e = os.path.expanduser(p)
+        is_dir = os.path.isdir(e) or p in ("~/.ssh", "~/.gnupg") or p.endswith("/remote")
+        out.append(rule_path(p) + ("/**" if is_dir else ""))
+    return out
+
+
 def build():
     prot = config.lst("protected_paths.txt")
     deny = [f"Bash({b})" for b in BASH_DENY]
@@ -31,8 +48,7 @@ def build():
         e = os.path.expanduser(p)
         is_file = os.path.isfile(e) or (not os.path.exists(e) and os.path.basename(e).startswith("."))
         deny.append(f"Edit({rp})" if is_file else f"Edit({rp}/**)")
-    for secret in ["~/.ssh/**", "~/.gnupg/**", f"{rule_path(str(config.STATE))}/borg-key-backup.txt",
-                   f"{rule_path(str(config.STATE))}/ntfy_topic", "~/.netrc", "~/.config/gh/hosts.yml"]:
+    for secret in secret_rules():
         deny.append(f"Read({secret})")
     guard = str(config.MS / "ai" / "claude" / "hooks" / "guard.py")
     return {
@@ -55,7 +71,7 @@ def build():
             "deny": list(dict.fromkeys(deny)),
         },
         "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
-            {"type": "command", "command": f"/usr/bin/python3 {guard}", "timeout": 10}]}],
+            {"type": "command", "command": f"/usr/bin/python3 -I {guard}", "timeout": 10}]}],
                   # every new, resumed or compacted session starts with the live state and the run/log template
                   "SessionStart": [{"hooks": [
                       {"type": "command", "command": f"{config.MS / 'bin' / 'ms'} ai status --hook", "timeout": 15}]}]},

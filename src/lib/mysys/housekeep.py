@@ -26,9 +26,13 @@ def rotate(path, max_mb, keep=3):
             src.unlink(missing_ok=True)
         elif src.exists():
             src.replace(path.with_name(f"{path.name}.{i + 1}.gz"))
-    with open(path, "rb") as a, gzip.open(path.with_name(f"{path.name}.1.gz"), "wb") as b:
+    # rename first, then compress: a line written meanwhile goes to the new file instead of being lost
+    old = path.with_name(f"{path.name}.rotating")
+    path.replace(old)
+    path.touch(exist_ok=True)
+    with open(old, "rb") as a, gzip.open(path.with_name(f"{path.name}.1.gz"), "wb") as b:
         shutil.copyfileobj(a, b)
-    path.write_text("")
+    old.unlink(missing_ok=True)
     return True
 
 
@@ -53,7 +57,9 @@ def run(verbose=False):
         cut = time.strftime("%Y-%m-%d", time.localtime(time.time() - 400 * 86400))
         keep = rows[:1] + [r for r in rows[1:] if r[:10] >= cut]
         if len(keep) < len(rows):
-            mf.write_text("\n".join(keep) + "\n")
+            tmp = mf.with_suffix(".tmp")
+            tmp.write_text("\n".join(keep) + "\n")
+            os.replace(tmp, mf)
             done.append(f"metrics.csv: {len(rows) - len(keep)} old rows removed")
     except OSError:
         pass

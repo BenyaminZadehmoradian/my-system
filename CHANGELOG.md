@@ -1,5 +1,86 @@
 # Changelog
 
+## 1.29.0 — 2026-12-07
+Fixes from the security and reliability audit of 1.28.5 (52 items). The report's proofs are reproduced in
+`tests/test_v29.py` and must now be blocked, asked about or harmless.
+
+**AI guard and queue (SEC-01..09)**
+- Commands handed to the queue are checked like the assistant's own shell: the command after `ms q add --`,
+  `ms q edit --cmd`, the commands in a flow file (`cmd`, hooks, `require: cmd`) and the MCP `queue_submit`/`flow_run`
+  input. `ms q add -- cat ~/.ssh/id_ed25519`, `-- cp x ~/.bashrc`, `-- /bin/kill …` are blocked; `rm` outside the job
+  folder, `docker`, `git push`, `curl … | sh` are asked about. Heavy EDA tools and cleaning the job's own files
+  stay allowed without a question.
+- The guard parses commands instead of matching text: `/usr/bin/kill`, `'kill'`, `"sudo"`, `cd ~/.ssh && cp …`,
+  `cp -t`, links to dotfiles, `curl -o`, `wget -O`, `tar -C`, `find -delete`, Python one-liners writing
+  `Path.home()/'.bashrc'`, `${X}ado`; text piped into a shell is asked about. 17 of the report's 19 bypasses got
+  through before.
+- The guard runs as `python3 -I` and fails closed: unreadable input or an internal error blocks the call. `ms`, its
+  services and the MCP server also run with `-I` (a `.pth` file in `~/.local` cannot change them). `~/.local/lib`, `~/.local/bin`, `~/.config/autostart` are protected.
+- Keys and tokens are not readable by an AI session (Read, Grep, shell or a queued job): `~/.ssh`, `state/secrets.env`,
+  `state/queue/webhook_token`, `state/remote/` (it holds ssh connection sockets), borg files, git credentials.
+- An assistant's jobs: priority ≤ 0, no `--preempt`/`--top`/`--host`/`--container`, and it may only edit, cancel,
+  pause or retry jobs it added itself (also from the command line, not only MCP); it cannot clear the history or
+  approve jobs. `AI_JOBS_NEED_APPROVAL = 1` makes every AI job wait for `ms q approve`.
+- `outputs:`/`temp:` patterns that leave the job folder (`../src`, `/abs`, `~/.ssh`, a bare `*`) are refused when
+  a job or flow is added, and nothing outside the job folder is ever deleted, also for older jobs (links are
+  removed themselves, never what they point to).
+- `ms software` and the daily inventory read Python environments' package lists as files and never run their
+  `bin/python` or `pip` (a cloned repository with a fake venv ran code every morning); `readelf` replaces `ldd`.
+- `--host` must be a host name (`-oProxyCommand=…` was an ssh option) and ssh gets `--`; container images are
+  checked. Job temp/scratch folders are created private with random names (`mkdtemp`).
+
+**Queue stability (BUG-01..12, 22)**
+- A damaged job file (missing `cores`, wrong types, cut short) no longer stops every job: it is repaired or failed
+  with "damaged job file", one job's error never blocks the others, and repeated scheduler errors are notified.
+- Flow hooks (`on_success: …`), `require: cmd …` checks and the `git fetch` of commit schedules run in the
+  background: a 15 s hook stopped the scheduler for 15 s (and the RAM/heat guard with it).
+- `ms q add -- bash -c "…"` / `sh -c "make all"` / `bash -c 'cd sub; ./run.sh'` are no longer refused by the check
+  for missing script files (quote-aware, follows `cd`).
+- Flow expressions have limits (`9**9**9` hung the scheduler).
+- A config value like `SSD_WARN_PCT="93%"` stopped the watcher (and every alert): numbers are read leniently, bad
+  ones fall back to the default and `ms doctor` names them. `health_check.sh` compares whole numbers (92.5 said OK
+  for a 95 % full disk).
+- One bad line in an `msrun.jsonl` no longer breaks `ms log list`, the Run logs page or failure alerts.
+- `ms move` checks again that nothing uses the folder after the copy, compares checksums, and keeps the original
+  for a day (`MOVE_KEEP_ORIGINAL_H`).
+- A job paused because RAM ran low may now use swap while paused, so its memory is really freed.
+- The last progress/ERROR lines are read before a job's run log ends; run log writes from several threads are
+  whole lines.
+- Jobs remember their process' start time and boot: after a reboot a reused PID is never taken for the job (no
+  signal reaches an unrelated process).
+- Backups work without a desktop login when the passphrase is in `state/borg-passphrase` (chmod 600); failed
+  `borg prune`/`compact` are reported instead of "ok".
+- A failing license check (`check=lmutil …`) no longer means "all seats free": the last good reading is kept for
+  10 min, then the seats count as taken.
+
+**Smaller fixes (SEC-10..14, BUG-13..21)**
+- `ms lock` keeps an existing (organisation) Claude Code policy and `uninstall.sh` puts it back; `uninstall.sh`
+  asks about lingering and has `--purge`; the installer keeps your own `~/AGENTS.md`, `~/.local/bin/ms`.
+- Phone messages: a blocked AI command is reported by its reason only, `--data-raw` (a message starting with `@`),
+  `NTFY_TOKEN` for protected ntfy servers. Webhook token created 0600, compared in constant time.
+- Results from a shared server never replace a script that was in the job folder before the job (unless it is a
+  declared output); `state/remote/received-ID.txt` lists every received file with its checksum.
+- The daily git status runs with hooks and fsmonitor disabled.
+- The app's sidebar and disk card use the same disk percentage and your `SSD_WARN_PCT`.
+- `ms thermal setup` keeps an existing thermald configuration (restored by `ms thermal off`), and accepts 60–95 °C only.
+- `ms doctor` fails on every BAD line (watcher, policy, config values) and checks the digest timer; `ms log run`
+  exits non-zero when it records a failed run; bad arguments give a message instead of a traceback.
+- `ms software` shows the part of two long versions that differs. Timer services have time limits.
+- The MCP server answers malformed or batch messages with JSON-RPC errors instead of exiting.
+- A runner that hits an unexpected error ends the job with the reason, ends its run log and removes its folders;
+  `wait: {until: "8h"}` explains that `until` is a clock time.
+
+**Code, tests, CI (QUAL/PERF/OPS)**
+- Settings are parsed once per change instead of ~70 times per scheduler round; a job's processes come from its
+  cgroup instead of a scan of all of /proc every 2 s; each process' tool version is checked once; the end-of-job
+  log scan reads only the end of the file.
+- Atomic writes for the job number, metrics.csv, `~/.claude/CLAUDE.md`; log rotation renames before compressing.
+- README: a threat-model section for the AI guard, what phone messages contain, RAM pausing, Python requirements.
+  Examples use generic paths.
+- CI: lint covers the GUI, plugins, guard, run log and hardware collector; core and security tests on Python
+  3.10–3.13; pinned action commits and tool versions; a bandit scan (reported). `pyproject.toml` states the
+  requirements; the installer checks the Python version.
+
 ## 1.28.5 — 2026-12-07
 - ISE's license error on a server ("ERROR:Security:12 - No 'xc7k410t' feature version 2013.10 was available") is
   now recognised like Vivado's: the job runs once more here, and later jobs for that device are not sent to that

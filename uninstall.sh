@@ -21,7 +21,12 @@ open(p, "w").write(re.sub(r"\n*<!-- my-system:begin -->.*?<!-- my-system:end -->
 EOF
 fi
 if [ -f /etc/claude-code/managed-settings.json ] && grep -q "my-system\|guard.py" /etc/claude-code/managed-settings.json; then
-  sudo rm -f /etc/claude-code/managed-settings.json
+  if [ -f /etc/claude-code/managed-settings.json.before-my-system ]; then      # the policy from before my-system
+    sudo mv /etc/claude-code/managed-settings.json.before-my-system /etc/claude-code/managed-settings.json
+    echo "Claude Code policy from before my-system restored"
+  else
+    sudo rm -f /etc/claude-code/managed-settings.json
+  fi
 fi
 if [ -f /etc/systemd/system/my-system-hwinfo.timer ]; then
   sudo systemctl disable --now my-system-hwinfo.timer 2>/dev/null
@@ -33,4 +38,19 @@ fi
 for d in bin lib plugins gui ai runlog root tests config systemd README.md; do
   [ -e "$MS/$d" ] && sudo chown -R "$(id -u):$(id -g)" "$MS/$d"
 done
-echo "my-system removed. Data kept in $MS (rm -rf \"$MS\" to delete it)."
+for f in "$HOME/.local/bin/ms" "$HOME/.local/bin/vrun" "$HOME/AGENTS.md"; do     # files of yours install.sh set aside
+  [ -e "$f.before-my-system" ] && [ ! -e "$f" ] && mv "$f.before-my-system" "$f" && echo "restored $f"
+done
+if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" = "yes" ]; then
+  if [ "${1:-}" = "--purge" ]; then a=y; else read -rp "Turn off lingering (user services after logout) that install.sh enabled? [y/N] " a; fi
+  case "$a" in y|Y) sudo loginctl disable-linger "$USER" && echo "lingering turned off";; esac
+fi
+if [ "${1:-}" = "--purge" ]; then              # also the hardware collector's data and everything in ~/My_System
+  sudo rm -rf /var/lib/my-system
+  if [ -n "$MS" ] && [ "$MS" != "$HOME" ] && [ "$MS" != / ] && [ -d "$MS/state" ] && [ -d "$MS/bin" ]; then
+    rm -rf -- "$MS"
+  fi
+  echo "my-system and all its data removed."
+else
+  echo "my-system removed. Data kept in $MS and /var/lib/my-system (uninstall.sh --purge removes them too)."
+fi

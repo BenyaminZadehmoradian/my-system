@@ -88,7 +88,7 @@ def batch_key(cwd):
     """Runs of sibling designs form one batch (their parent). Tool folders inside a design (prj/sol/sim/verilog,
     impl_1 …) count as the design itself, so V1009/prj/sol/sim and V1010/prj/sol/sim are one batch
     'extra_int32_guided', not four batches 'sim'. A run directly in a project folder whose parent is home or a data
-    disk is its own batch (named after the project, not 'benyamin/')."""
+    disk is its own batch (named after the project, not the user folder)."""
     from .brief import design_dir
     cwd = os.path.normpath(design_dir(os.path.normpath(cwd or "/")))
     parent = os.path.dirname(cwd)
@@ -387,8 +387,7 @@ def ai_outside_queue(cur, s, now):
 
 
 def tick():
-    c = config.load()
-    conf = {k: float(c.get(k, config.DEFAULTS.get(k, 0)) or 0) for k in
+    conf = {k: config.num(k) for k in              # a bad value (e.g. "93%") falls back to the default
             ("SSD_WARN_PCT", "FAST_FILL_GB", "HOT_C", "MIN_RUN", "BATCH_QUIET", "OVERLOAD_RATIO",
              "OVERLOAD_MINUTES", "REBOOT_HINT")}
     s = load_state()

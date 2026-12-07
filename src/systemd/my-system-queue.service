@@ -4,7 +4,7 @@ Description=my-system: job queue scheduler (starts queued jobs when CPU and RAM 
 [Service]
 Type=simple
 Environment=MY_SYSTEM=@MS@
-ExecStart=/usr/bin/python3 @MS@/bin/ms q daemon
+ExecStart=/usr/bin/python3 -I @MS@/bin/ms q daemon
 Restart=always
 RestartSec=5
 Nice=5

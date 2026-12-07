@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -I
 """ms — my-system command line.
 
   ms                     status summary
@@ -235,6 +235,9 @@ def log_cmd(rest):
         return 1 if bad or (strict and weak) else 0
     if sub == "show":
         target = Path(a[0] if a else ".")
+        if len(a) > 1 and not a[1].isdigit():
+            print("usage: ms log show [FOLDER|FILE] [N]   (N = how many runs)")
+            return 2
         n = int(a[1]) if len(a) > 1 else 5
         files = [target] if target.is_file() else sorted(target.rglob(runlog.FILENAME))
         runs = sorted((r for f in files for r in runlog.read(f).values()), key=lambda r: r["start_ts"] or 0)[-n:]
@@ -244,6 +247,9 @@ def log_cmd(rest):
             print()
         return 0
     if sub == "list":
+        if a and not a[0].isdigit():
+            print("usage: ms log list [N]")
+            return 2
         n = int(a[0]) if a else 40
         for r in runlog.all_runs(n):
             st = time.strftime("%m-%d %H:%M", time.localtime(r["start_ts"])) if r["start_ts"] else "?"
@@ -303,7 +309,7 @@ def log_cmd(rest):
             r.end("ok", rc=0)
         else:
             r.end("failed", rc=rc or 1, error=f"exit code {rc}" + (f", {errs} ERROR line(s)" if errs else ""))
-        return rc
+        return rc or (1 if errs else 0)          # recorded as failed -> a failing exit code too
     # ---- shell-script writer
     try:
         if sub == "start":
@@ -360,7 +366,8 @@ def log_cmd(rest):
 
 def doctor():
     ok = True
-    units = ["my-system-watch.timer", "my-system-daily.timer", "my-system-report.timer", "my-system-queue.service"]
+    units = ["my-system-watch.timer", "my-system-daily.timer", "my-system-report.timer", "my-system-digest.timer",
+             "my-system-queue.service"]
     if config.backup_repo():
         units += ["my-system-backup.timer", "my-system-verify.timer"]
     sysu = ["my-system-hwinfo.timer"] if Path("/etc/systemd/system/my-system-hwinfo.timer").exists() else []
@@ -373,8 +380,17 @@ def doctor():
     import time
     age = time.time() - w.stat().st_mtime if w.exists() else 1e9
     print(f"  {'ok ' if age < 300 else 'BAD'} watcher last ran {age / 60:.0f} min ago")
+    ok &= age < 300
     pol = Path("/etc/claude-code/managed-settings.json")
-    print(f"  {'ok ' if pol.exists() else 'BAD'} Claude Code policy {'installed' if pol.exists() else 'missing'}")
+    pol_ok = pol.exists() and "guard.py" in (pol.read_text(errors="replace") if pol.exists() else "")
+    ok &= pol_ok
+    print(f"  {'ok ' if pol_ok else 'BAD'} Claude Code policy {'installed' if pol_ok else 'missing (ms lock installs it)'}")
+    for k in ("SSD_WARN_PCT", "HOT_C", "MAX_TEMP_C", "QUEUE_START_DELAY", "QUEUE_LOG_MAX_MB", "LOW_MEM_PCT",
+              "FAST_FILL_GB", "MIN_RUN", "BATCH_QUIET"):
+        config.num(k)                            # remembers values that are not numbers
+    for k, v in sorted(config.BAD_VALUES.items()):
+        ok = False
+        print(f"  BAD config {k}={v!r} is not a number (the default is used)")
     st, txt = config.backup_state()
     good = st in ("ok", "running", "first")
     ok &= good
@@ -545,4 +561,13 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv) or 0)
+    try:
+        sys.exit(main(sys.argv) or 0)
+    except (ValueError, KeyError, IndexError) as e:   # bad input (ms q prio 1 x): a message, not a traceback
+        if os.environ.get("MS_DEBUG"):
+            raise
+        print(f"ms: {type(e).__name__}: {e}  (check the arguments: ms help; MS_DEBUG=1 shows the details)",
+              file=sys.stderr)
+        sys.exit(2)
+    except KeyboardInterrupt:
+        sys.exit(130)

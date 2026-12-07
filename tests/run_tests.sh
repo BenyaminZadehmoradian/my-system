@@ -5,6 +5,7 @@
 #   bash tests/run_tests.sh v18 remote   only tests/test_v18.py and tests/test_remote.py
 # The live tests against the real Titan are separate: see tests/live/README.md.
 cd "$(dirname "$0")" || exit 2
+unset CLAUDECODE MS_BY_AI          # tests decide themselves when they act as an AI session
 files=()
 if [ $# -gt 0 ]; then for a in "$@"; do files+=("test_${a#test_}"); files[-1]="${files[-1]%.py}.py"; done
 else files=(test_*.py); fi

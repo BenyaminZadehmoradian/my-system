@@ -3,6 +3,7 @@ Description=my-system: daily health check, inventory and AI system map
 
 [Service]
 Type=oneshot
+TimeoutStartSec=3h
 Nice=19
 IOSchedulingClass=idle
 Environment=MY_SYSTEM=@MS@

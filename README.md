@@ -49,7 +49,9 @@ cd my-system
 ./install.sh          # asks before installing packages; --yes for defaults
 ```
 
-Requirements: Linux with systemd user services, Python 3.10+, PyQt6 (`python3-pyqt6`).
+Requirements: Linux with systemd user services, the system Python at `/usr/bin/python3` (3.10 or newer; every
+part of my-system runs with it, in isolated mode `-I`, so nothing in `~/.local` or `PYTHONPATH` can change it),
+PyYAML (`python3-yaml`) and PyQt6 (`python3-pyqt6`).
 Optional: `borgbackup` + `libsecret-tools` (backup), `task-spooler` (queue), `curl` (phone alerts).
 Tested on Ubuntu 26.04; Debian/Fedora/Arch should work (install the packages yourself).
 
@@ -137,8 +139,8 @@ Step keys: `cmd matrix folder depends dep_mode inputs outputs temp require mem_g
 retries retry_on timeout nice limit_memory container host when_idle preempt env tool incremental params`.
 Schedules: `ms flow schedule FILE --cron "17 2 * * *" | --idle | --on-commit ~/repo[:branch]`.
 
-Not included on purpose: user accounts and roles (single-user workstation; the AI guard is the access
-control), a graphical flow editor (flow files are short text; `ms flow check` shows the plan).
+Not included on purpose: user accounts and roles (single-user workstation), a graphical flow editor (flow files
+are short text; `ms flow check` shows the plan).
 
 ## Writing a plugin
 
@@ -163,16 +165,41 @@ def results(cwd, tool):                           # any columns of results.csv
 - The hardware collector (`/usr/local/lib/my-system/ms-hwinfo`, `my-system-hwinfo.timer`) is the only
   part that runs as root. It only reads (smartctl, dmidecode, fwupdmgr), lives in a root-owned
   location, never imports code from your home, and stores no serial numbers.
-- The guard is a strong safety net, not a sandbox: an assistant with arbitrary code execution
-  can still find creative ways around pattern checks. Keep reviewing permission prompts.
-- The ntfy topic works like a password; messages contain status text only, never file contents.
-  Use `NTFY_SERVER` to point at a self-hosted ntfy server.
+- **What the AI guard is (threat model).** It protects against an assistant that makes a mistake or follows a
+  bad instruction — not against a determined attacker with code execution as your user. Layers:
+  1. the root-owned Claude Code policy (deny/ask rules; nothing running as you can edit it),
+  2. the guard hook (`python3 -I`, fails closed: an error or unreadable input blocks the call). It parses each
+     command (quotes, `cd`, `$VARIABLES`, `bash -c`, `find -exec`, full paths like `/usr/bin/kill`), blocks writes
+     to protected paths (also via `cp -t`, `curl -o`, `wget -O`, `tar -C`, `find -delete`, links, interpreter
+     one-liners), blocks reading keys and tokens, and asks before text is piped into a shell (`curl … | sh`),
+  3. the **queue gets the same checks**: the command after `ms q add --`, `ms q edit --cmd`, the commands in a
+     flow file and the MCP `queue_submit`/`flow_run` input are checked before they are queued; what Claude Code
+     would ask about (`rm` outside the job folder, `docker`, `git push`, `pip install`) is asked about now.
+     An assistant's jobs never go ahead of yours (priority ≤ 0, no `--preempt`/`--top`), never use `--host` or
+     `--container`, and it can only edit, cancel or pause jobs it added itself. `AI_JOBS_NEED_APPROVAL = 1`
+     makes every AI job wait for `ms q approve`.
+  4. job `outputs`/`temp` patterns must stay inside the job folder; anything outside is never deleted.
+  A pattern check can still be fooled by a creative enough command, so keep reading the permission prompts.
+  The only complete answer is an OS sandbox (a separate user, bubblewrap or Landlock) — not part of my-system.
+- Phone messages (ntfy) carry short status text: job names, reasons and, for a failed job, its last output line —
+  never whole files, and a blocked AI command is reported by its reason, not its text. The topic works like a
+  password; `NTFY_SERVER` can point at a self-hosted ntfy server and `NTFY_TOKEN` adds an access token.
 - The borg passphrase lives in your desktop keyring; keep a copy (and `state/borg-key-backup.txt`)
-  off the machine.
+  off the machine. For nightly backups while nobody is logged in (keyring locked), put it in
+  `state/borg-passphrase` (`chmod 600`); `ms doctor` and the backup status say when it is missing.
+- A paused job (RAM low) keeps its memory unless the machine has swap: while it is paused its memory may be
+  swapped out, so the RAM is really freed; without swap pausing only stops it from growing.
+- `ms software` reads the package lists of Python environments as files; it never runs an environment's own
+  `python` or `pip` (a cloned repository with a fake `venv/bin/python` cannot run code that way). The daily
+  `git` status disables repository hooks and fsmonitor for the same reason.
+- Results that come back from a shared server never replace a script that was in the job folder before the job
+  (unless it is a declared output); `state/remote/received-ID.txt` lists every file received with its checksum.
 
 ## Uninstall
 
-`./uninstall.sh` removes timers, launcher, commands and the policy; your data folder is kept.
+`./uninstall.sh` removes timers, launcher, commands and the policy (a Claude Code policy that was there before
+my-system is put back) and asks whether to turn lingering off; your data folder is kept.
+`./uninstall.sh --purge` also removes `~/My_System` and `/var/lib/my-system`.
 
 ## License
 

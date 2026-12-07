@@ -20,7 +20,10 @@ is_paused phone && to_phone=0
 topic=$(cat "$MS/state/ntfy_topic" 2>/dev/null)
 if [ "$to_phone" = 1 ] && [ -n "$topic" ] && [ ! -f "$MS/state/ntfy_off" ]; then
   # no "Tags" header: ntfy would show each tag as an emoji
-  curl -s -m 10 -o /dev/null -H "Title: [$MACHINE_LABEL] $title" -H "Priority: $prio" \
-    -d "$msg" "$NTFY_SERVER/$topic" || true
+  # --data-raw: a message starting with @ is text, never a file name to upload. NTFY_TOKEN (access token of your own
+  # or a protected ntfy server) is sent when set; NTFY_SERVER may point at a self-hosted server.
+  auth=(); [ -n "${NTFY_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $NTFY_TOKEN")
+  curl -s -m 10 -o /dev/null "${auth[@]}" -H "Title: [$MACHINE_LABEL] $title" -H "Priority: $prio" \
+    --data-raw "$msg" "$NTFY_SERVER/$topic" || true
 fi
 exit 0

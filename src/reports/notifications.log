@@ -1,0 +1,4 @@
+2026-12-07 21:57:03|default|AI command blocked|running vivado directly: an AI assistant must start Vivado/Vitis/ISE runs through the my-system queue, not directly, so they do not take the CPU other queued jobs wait for. Use: ms q add --name NAME [ (Bash)
+2026-12-07 21:57:03|default|AI command blocked|writing to protected path /root/.bashrc is not allowed (Bash)
+2026-12-07 21:57:03|default|AI command blocked|python -c starting a Vivado/Vitis/ISE tool: an AI assistant must start Vivado/Vitis/ISE runs through the my-system queue, not directly, so they do not take the CPU other queued jobs wait for. Use: ms  (Bash)
+2026-12-07 21:57:04|default|AI command blocked|reading keys, passwords or tokens is not allowed (Bash)

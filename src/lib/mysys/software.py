@@ -88,55 +88,100 @@ def flatpak_updates():
     return out
 
 
-VENV_SCRIPT = r'''
-import json, importlib.metadata as md, sys
-out = {}
-for d in md.distributions():
+def site_packages(path):
+    """The site-packages folders of a venv or conda environment (nothing in it is run)."""
+    return sorted(glob.glob(os.path.join(path, "lib", "python*", "site-packages")))
+
+
+def read_packages(path):
+    """{name: {version, top, requires, local}} read from the package metadata files with this Python
+    (importlib.metadata over the folder): the environment's own interpreter or pip is never started, so a copied or
+    cloned folder with a fake bin/python cannot run code here."""
+    import importlib.metadata as md
+    out = {}
+    sp = site_packages(path)
+    if not sp:
+        return out
+    for d in md.distributions(path=sp):
+        try:
+            name = d.metadata["Name"]
+        except Exception:
+            continue
+        if not name:
+            continue
+        try:
+            top = (d.read_text("top_level.txt") or "").split()
+            if not top:
+                for f in (d.files or [])[:400]:
+                    p = str(f).split("/")[0]
+                    if p.endswith(".py"):
+                        p = p[:-3]
+                    if p and not p.endswith((".dist-info", ".egg-info", ".data")) and p not in ("..", "__pycache__", "bin"):
+                        top.append(p)
+            local = False
+            du = json.loads(d.read_text("direct_url.json") or "{}")
+            local = bool(du) and (du.get("dir_info") is not None or str(du.get("url", "")).startswith("file:"))
+            out[name] = {"version": d.version, "top": sorted(set(top)), "requires": d.requires or [], "local": local}
+        except Exception:
+            continue
+    return out
+
+
+def env_python_version(path):
+    """Python version of an environment from pyvenv.cfg or the lib/pythonX.Y folder name (without running it)."""
     try:
-        name = d.metadata["Name"]
-    except Exception:
-        continue
-    if not name:
-        continue
-    top = (d.read_text("top_level.txt") or "").split()
-    if not top:
-        for f in (d.files or [])[:400]:
-            p = str(f).split("/")[0]
-            if p.endswith(".py"):
-                p = p[:-3]
-            if p and not p.endswith((".dist-info", ".egg-info", ".data")) and p not in ("..", "__pycache__", "bin"):
-                top.append(p)
-    local = False
-    try:
-        du = json.loads(d.read_text("direct_url.json") or "{}")
-        local = bool(du) and (du.get("dir_info") is not None or str(du.get("url", "")).startswith("file:"))
-    except Exception:
+        for line in open(os.path.join(path, "pyvenv.cfg")).read().splitlines():
+            k, _, v = line.partition("=")
+            if k.strip() in ("version", "version_info"):
+                return v.strip()
+    except OSError:
         pass
-    out[name] = {"version": d.version, "top": sorted(set(top)), "requires": d.requires or [], "local": local}
-print(json.dumps({"python": sys.version.split()[0], "packages": out}))
-'''
+    sp = site_packages(path)
+    m = re.search(r"python(\d+\.\d+)", sp[0]) if sp else None
+    return m.group(1) if m else None
 
 
 def venv_info(path, outdated=True):
-    py = os.path.join(path, "bin", "python")
     info = {"path": path, "python": None, "packages": {}, "outdated": [], "broken": False}
-    if not os.path.exists(py):
+    if not site_packages(path):
         info["broken"] = True
         return info
+    info["python"] = env_python_version(path)
     try:
-        d = json.loads(_run([py, "-c", VENV_SCRIPT], 120) or "{}")
-        info["python"] = d.get("python")
-        info["packages"] = d.get("packages", {})
-    except ValueError:
+        info["packages"] = read_packages(path)
+    except Exception:
         info["broken"] = True
         return info
-    if outdated:
+    if outdated and info["packages"]:
+        # the system's own pip (isolated mode) only reads the metadata of that folder and asks PyPI for versions
+        args = ["/usr/bin/python3", "-I", "-m", "pip", "list", "--outdated", "--format=json",
+                "--disable-pip-version-check"]
+        for sp in site_packages(path):
+            args += ["--path", sp]
         try:
-            info["outdated"] = json.loads(_run([py, "-m", "pip", "list", "--outdated", "--format=json",
-                                                "--disable-pip-version-check"], 180) or "[]")
+            info["outdated"] = json.loads(_run(args, 180) or "[]")
         except ValueError:
             info["outdated"] = []
     return info
+
+
+def vshort(old, new, width=14):
+    """Two versions shortened so that their difference stays visible: 2.42-4ubuntu2.1 / 2.42-4ubuntu2.3 are not both
+    cut to "2.42-4ubuntu2." — when cutting, the common beginning is replaced by "…"."""
+    a, b = str(old), str(new)
+    if len(a) <= width and len(b) <= width:
+        return a, b
+    k = 0
+    while k < min(len(a), len(b)) and a[k] == b[k]:
+        k += 1
+    k = max(0, k - 4)                     # keep a little context before the first difference
+
+    def cut(x):
+        if len(x) <= width:
+            return x
+        x = ("…" + x[k:]) if k else x
+        return x if len(x) <= width else x[:width - 1] + "…"
+    return cut(a), cut(b)
 
 
 def python_eol(ver):
@@ -154,11 +199,37 @@ def native_libs(venv_path, limit=2500):
     sos = glob.glob(os.path.join(venv_path, "lib", "python*", "site-packages", "**", "*.so*"), recursive=True)[:limit]
     for so in sos:
         rel = so.split("site-packages/", 1)[-1].split("/")[0]
-        for line in _run(["ldd", so], 10).splitlines():
-            m = re.search(r"=>\s+(/\S+)", line)
-            if m and not m.group(1).startswith(venv_path) and "site-packages" not in m.group(1):
-                res.setdefault(rel, set()).add(os.path.realpath(m.group(1)))
+        for lib in needed_libs(so):          # readelf only reads the file; ldd could run its loader
+            if not lib.startswith(venv_path) and "site-packages" not in lib:
+                res.setdefault(rel, set()).add(os.path.realpath(lib))
     return res
+
+
+_LDCACHE = None
+
+
+def _ldcache():
+    global _LDCACHE
+    if _LDCACHE is None:
+        _LDCACHE = {}
+        for line in _run(["/sbin/ldconfig", "-p"], 20).splitlines():
+            m = re.match(r"\s*(\S+)\s+\(([^)]*)\)\s+=>\s+(/\S+)", line)
+            if m and ("x86-64" in m.group(2) or "64bit" in m.group(2) or "x86_64" in m.group(2)
+                      or "AArch64" in m.group(2) or "," not in m.group(2)):
+                _LDCACHE.setdefault(m.group(1), m.group(3))
+    return _LDCACHE
+
+
+def needed_libs(so):
+    """System libraries a shared object needs (its DT_NEEDED entries found in the ld.so cache)."""
+    out = []
+    for line in _run(["readelf", "-d", so], 10).splitlines():
+        m = re.search(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", line)
+        if m:
+            p = _ldcache().get(m.group(1))
+            if p:
+                out.append(p)
+    return out
 
 
 def dpkg_owners(paths):
@@ -522,7 +593,7 @@ def summary_text(data):
             continue
         L.append(f"{title} ({len(rs)})")
         for r in rs[:40]:
-            L.append(f"  {r['kind']:<22} {r['name'][:34]:<34} {str(r['old'])[:14]:>14} → {str(r['new'])[:14]:<14}  used by: {r['used_by'][:70]}")
+            L.append(f"  {r['kind']:<22} {r['name'][:34]:<34} {vshort(r['old'], r['new'])[0]:>14} → {vshort(r['old'], r['new'])[1]:<14}  used by: {r['used_by'][:70]}")
         if len(rs) > 40:
             L.append(f"  … {len(rs) - 40} more (ms software updates)")
         L.append("")
@@ -746,7 +817,7 @@ def cli(a):
     sub = a[0]
     if sub == "updates":
         for r in advise(data):
-            print(f"[{r['level']:<6}] {r['kind']:<22} {r['name'][:36]:<36} {str(r['old'])[:14]:>14} → {str(r['new'])[:14]:<14}\n"
+            print(f"[{r['level']:<6}] {r['kind']:<22} {r['name'][:36]:<36} {vshort(r['old'], r['new'])[0]:>14} → {vshort(r['old'], r['new'])[1]:<14}\n"
                   f"          used by: {r['used_by']}\n          {r['advice']}")
         return 0
     if sub == "audit":

@@ -177,7 +177,8 @@ def load_state():
 
 # ---------------- initial config files ----------------
 GENERIC_PROTECTED = ["/etc", "/opt", "/tools", "/usr", "/boot", "/var/lib", "~/.bashrc", "~/.profile",
-                     "~/.bash_profile", "~/.zshrc", "~/.ssh", "~/.claude", "~/.config/systemd", "~/.gnupg"]
+                     "~/.bash_profile", "~/.zshrc", "~/.ssh", "~/.claude", "~/.config/systemd", "~/.gnupg",
+                     "~/.local/lib", "~/.local/bin", "~/.config/autostart", "~/.bash_login", "~/.pam_environment"]
 WATCH_CANDIDATES = ["~/.bashrc", "~/.profile", "~/.bash_profile", "~/.zshrc", "~/.ssh/authorized_keys",
                     "/etc/fstab", "/etc/hosts", "/etc/crontab", "/etc/docker/daemon.json",
                     "/etc/systemd/zram-generator.conf", "/etc/claude-code/managed-settings.json",

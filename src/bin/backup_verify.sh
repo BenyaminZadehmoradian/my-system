@@ -13,6 +13,11 @@ if is_paused backup && [ "${MS_FORCE:-}" != 1 ]; then echo "backup paused (ms re
 . "$MS/config/backup.conf"
 [ -z "${REPO:-}" ] && REPO=$(cat "$MS/state/backup_repo" 2>/dev/null)
 export BORG_REPO="$REPO" BORG_PASSCOMMAND="secret-tool lookup $KEYRING_ATTR"
+PASSFILE="$MS/state/borg-passphrase"           # used when the keyring is locked (no desktop login), see backup.sh
+if ! secret-tool lookup $KEYRING_ATTR >/dev/null 2>&1 && [ -f "$PASSFILE" ] && [ -O "$PASSFILE" ] \
+   && [ "$(stat -c %a "$PASSFILE")" = 600 ]; then
+  export BORG_PASSCOMMAND="cat $PASSFILE"
+fi
 ST="$MS/state/verify_status"
 LOG="$MS/reports/backup/verify_$(date +%F).log"
 mkdir -p "$MS/reports/backup"

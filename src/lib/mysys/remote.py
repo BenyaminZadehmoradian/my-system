@@ -29,17 +29,17 @@ config/remotes.conf (INI, one section per server):
                                # empty = only jobs added with --on auto
   missing_tools =              # programs the server does not have: jobs that use them always run here
   links =                      # ~/PATH -> TARGET[, ...]: links made on each node before a job, inside your home
-                               # (e.g. ~/benyamin/xilinx -> /mnt/perflab/benyamin/xilinx); never replaces anything
+                               # (e.g. ~/tools/xilinx -> /mnt/shared/USER/xilinx); never replaces anything
   path_map =                   # LOCAL => SERVER[, ...]: paths that are elsewhere on the server (LOCAL may be
                                 #   written ~/x for scripts that use that literal text), e.g.
-                               # /mnt/data/Apps/2025.2.1 => ~/benyamin/xilinx/2025.2.1
+                               # /opt/Xilinx/2025.2 => ~/tools/xilinx/2025.2
                                # (rewritten in the command and in the job's text files there; see "Paths" below)
   map_job_dir = yes            # the job folder's own absolute path is rewritten to its folder on the node
   max_download_gb = 20         # results bigger than this: files over 100 MB stay on the server (head node, 7 days)
   results_exclude =            # files a job writes that never come back, e.g. *.dcp .Xil xsim.dir *.wdb
                                # (a job's own --outputs GLOB list, if given, limits the results to those files)
   setup =                      # shell lines run before every job command there, e.g.
-                               # source ~/benyamin/xilinx/2025.2.1/Vitis/settings64.sh; export XILINX_ROOT=...
+                               # source ~/tools/xilinx/2025.2/Vitis/settings64.sh; export XILINX_ROOT=...
 
 How a job runs there: its folder is packed and copied to <workdir>/<job> on the head node with a job script;
 sbatch starts it; on the node the script fetches the files (or uses them directly when the disk is shared), runs
@@ -425,7 +425,7 @@ def parse_links(r):
 
 
 def parse_path_map(r):
-    """[(local, server)] from 'path_map = /mnt/data/Apps/2025.2.1 => ~/benyamin/xilinx/2025.2.1, ...'."""
+    """[(local, server)] from 'path_map = /opt/Xilinx/2025.2 => ~/tools/xilinx/2025.2, ...'."""
     out = []
     for part in (r.get("path_map") or "").split(","):
         if "=>" not in part:
@@ -689,10 +689,36 @@ def _explain_early_death(r, sid, rdir, acct):
           f"not exist there; ms remote test {r['name']} checks the whole path", flush=True)
 
 
-def _extract_results(tar_path, dest):
+SCRIPT_EXT = (".sh", ".bash", ".tcl", ".py", ".pl", ".mk")
+
+
+def _keeps_local(m, dest, outputs, since):
+    """A script in the job folder that existed here before the job (run.sh, build.tcl, Makefile) is not replaced by the
+    server's copy unless the job declares it as an output: the server account is shared, so what comes back is
+    trusted only for the job's own results."""
+    if not m.isfile() or since is None or "/" in m.name.strip("./"):
+        return False                                    # only the job folder's own top-level scripts
+    local = os.path.join(dest, m.name)
+    try:
+        st = os.lstat(local)
+    except OSError:
+        return False                                    # a new file: fine
+    name = os.path.basename(m.name)
+    scriptish = name.endswith(SCRIPT_EXT) or name in ("Makefile", "makefile") or st.st_mode & 0o111
+    if not scriptish or st.st_mtime > since:
+        return False
+    import fnmatch as _fn
+    return not any(_fn.fnmatch(m.name, o) or m.name.startswith(o.rstrip("/") + "/") for o in outputs or [])
+
+
+def _extract_results(tar_path, dest, outputs=None, since=None, manifest=None):
     """Unpack the results one by one into dest. Unsafe or unusable entries (absolute names, '..', links pointing out of
-    the folder, devices) are skipped instead of stopping the whole copy. Returns the skipped entries with reasons."""
+    the folder, devices) are skipped instead of stopping the whole copy, and so are replacements of scripts/sources
+    that were here before the job (since = when it was sent) unless they are declared outputs. Returns the skipped
+    entries with reasons; `manifest` (a path) gets "sha256  size  name" of every file copied back."""
+    import hashlib
     skipped = []
+    received = []
     try:
         tf = tarfile.open(tar_path)
     except (tarfile.TarError, OSError, EOFError) as e:
@@ -707,6 +733,9 @@ def _extract_results(tar_path, dest):
             if m.name.startswith(("/", "..")) or ".." in Path(m.name).parts:
                 skipped.append(f"{m.name}: path outside the job folder")
                 continue
+            if _keeps_local(m, dest, outputs, since):
+                skipped.append(f"{m.name}: the server changed this existing script/source file; your copy was kept")
+                continue
             try:
                 try:
                     tf.extract(m, dest, filter="data")
@@ -720,6 +749,21 @@ def _extract_results(tar_path, dest):
                     tf.extract(m, dest)
             except (tarfile.TarError, OSError) as e:
                 skipped.append(f"{m.name}: {e.__class__.__name__}: {e}"[:200])
+                continue
+            if manifest and m.isfile():
+                try:
+                    h = hashlib.sha256()
+                    with open(os.path.join(dest, m.name), "rb") as fh:
+                        for b in iter(lambda: fh.read(1 << 20), b""):
+                            h.update(b)
+                    received.append(f"{h.hexdigest()}  {m.size}  {m.name}")
+                except OSError:
+                    pass
+    if manifest and received:
+        try:
+            Path(manifest).write_text("\n".join(received) + "\n")
+        except OSError:
+            pass
     return skipped
 
 
@@ -943,7 +987,10 @@ def run_job(jid):
     job_rc = None
     kept = False
     if got:
-        skipped = _extract_results(tmp, src)
+        jj = queue.load(jid) or {}
+        outs_decl = jj.get("outputs") if isinstance(jj.get("outputs"), list) else []
+        skipped = _extract_results(tmp, src, outputs=outs_decl, since=jj.get("started") or jj.get("created"),
+                                   manifest=STATE / f"received-{jid}.txt")
         if skipped:
             print(f"[{r['name']}] not copied back ({len(skipped)}): " + "; ".join(skipped[:5]), flush=True)
         tmp.unlink(missing_ok=True)
@@ -2025,7 +2072,7 @@ HELP = """ms remote — run queue jobs on a Slurm cluster (e.g. Titan) when this
   ms remote usage [--days 3]  what your finished server jobs reserved and really used, and what to ask for
   ms remote clean NAME [--days 7]   remove your own old job folders there (kept after failed jobs)
 
-On a shared server my-system only touches: its own folder (workdir, e.g. ~/jobs/msq/benyamin) on the head node,
+On a shared server my-system only touches: its own folder (workdir, e.g. ~/jobs/msq/USER) on the head node,
 its own temporary folder on the node while a job runs, and its own Slurm jobs (scancel --account=you JOBID).
 It never deletes outside these, never builds or removes docker images, and sends at most max_jobs jobs (max_cores: reserved cores).
   ms q add --on NAME -- CMD   run this job there

@@ -108,12 +108,18 @@ def validate(path):
         try:
             d = json.loads(line)
         except ValueError as e:
-            probs.append((i, f"not valid JSON ({e.msg})"))
+            probs.append((i, f"not valid JSON ({getattr(e, 'msg', None) or str(e)[:80]})"))
             continue
-        for x in check_line(d):
-            probs.append((i, x))
+        try:
+            for x in check_line(d):
+                probs.append((i, x))
+        except Exception as e:                    # an odd value must not stop the check of the other lines
+            probs.append((i, f"cannot check this line ({type(e).__name__})"))
         rid = d.get("run") if isinstance(d, dict) else None
         if not rid:
+            continue
+        if not isinstance(rid, (str, int)) or isinstance(rid, bool):
+            probs.append((i, "run must be a string"))
             continue
         st = runs.setdefault(rid, {"start": 0, "end": 0, "last_ts": None, "first_ev": d.get("ev"), "ended_at": None})
         ev = d.get("ev")
@@ -214,52 +220,55 @@ def _parse(path):
         return {}
     with f:
         for line in f:
-            try:
-                d = json.loads(line)
-            except ValueError:
+            try:                                  # one damaged line never hides the other runs
+                _absorb(runs, json.loads(line), path)
+            except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
                 continue
-            if not isinstance(d, dict) or "run" not in d:
-                continue
-            r = runs.setdefault(d["run"], {"run": d["run"], "file": str(path), "folder": str(Path(path).parent),
-                                           "name": "", "project": "", "params": {}, "metrics": {}, "units": {},
-                                           "stages": [], "artifacts": [], "errors": 0, "warnings": 0,
-                                           "first_error": "", "status": "running", "start_ts": None, "end_ts": None,
-                                           "seconds": None, "progress": None, "events": 0, "pid": None, "host": "",
-                                           "cmd": "", "git": None, "last_ts": None})
-            r["events"] += 1
-            t = parse_ts(d.get("ts"))
-            if t:
-                r["last_ts"] = t
-            ev = d.get("ev")
-            if ev == "start":
-                r.update(name=d.get("name", ""), project=d.get("project", ""), params=d.get("params") or {},
-                         start_ts=t, pid=d.get("pid"), host=d.get("host", ""), cmd=d.get("cmd", ""), git=d.get("git"))
-            elif ev == "stage":
-                if d.get("state") == "begin":
-                    r["stages"].append({"stage": d.get("stage"), "begin": t, "end": None, "status": "running"})
-                else:
-                    s = next((s for s in reversed(r["stages"]) if s["stage"] == d.get("stage") and s["end"] is None), None)
-                    if s:
-                        s["end"], s["status"] = t, d.get("status", "ok")
-            elif ev == "log":
-                if d.get("level") == "ERROR":
-                    r["errors"] += 1
-                    r["first_error"] = r["first_error"] or str(d.get("msg", ""))[:300]
-                elif d.get("level") == "WARN":
-                    r["warnings"] += 1
-            elif ev == "metric":
-                r["metrics"][d.get("name")] = d.get("value")
-                if d.get("unit"):
-                    r["units"][d.get("name")] = d["unit"]
-            elif ev == "artifact":
-                r["artifacts"].append((d.get("path"), d.get("kind")))
-            elif ev == "progress":
-                r["progress"] = d.get("pct")
-            elif ev == "end":
-                r.update(status=d.get("status", "?"), end_ts=t, seconds=d.get("seconds"))
-                if d.get("error") and not r["first_error"]:
-                    r["first_error"] = str(d["error"])[:300]
     return runs
+
+
+def _absorb(runs, d, path):
+    if not isinstance(d, dict) or not isinstance(d.get("run"), (str, int)) or isinstance(d.get("run"), bool):
+        return
+    r = runs.setdefault(d["run"], {"run": d["run"], "file": str(path), "folder": str(Path(path).parent),
+                                   "name": "", "project": "", "params": {}, "metrics": {}, "units": {},
+                                   "stages": [], "artifacts": [], "errors": 0, "warnings": 0,
+                                   "first_error": "", "status": "running", "start_ts": None, "end_ts": None,
+                                   "seconds": None, "progress": None, "events": 0, "pid": None, "host": "",
+                                   "cmd": "", "git": None, "last_ts": None})
+    r["events"] += 1
+    t = parse_ts(d.get("ts"))
+    if t:
+        r["last_ts"] = t
+    ev = d.get("ev")
+    if ev == "start":
+        r.update(name=d.get("name", ""), project=d.get("project", ""), params=d.get("params") or {},
+                 start_ts=t, pid=d.get("pid"), host=d.get("host", ""), cmd=d.get("cmd", ""), git=d.get("git"))
+    elif ev == "stage":
+        if d.get("state") == "begin":
+            r["stages"].append({"stage": d.get("stage"), "begin": t, "end": None, "status": "running"})
+        else:
+            s = next((s for s in reversed(r["stages"]) if s["stage"] == d.get("stage") and s["end"] is None), None)
+            if s:
+                s["end"], s["status"] = t, d.get("status", "ok")
+    elif ev == "log":
+        if d.get("level") == "ERROR":
+            r["errors"] += 1
+            r["first_error"] = r["first_error"] or str(d.get("msg", ""))[:300]
+        elif d.get("level") == "WARN":
+            r["warnings"] += 1
+    elif ev == "metric":
+        r["metrics"][d.get("name")] = d.get("value")
+        if d.get("unit"):
+            r["units"][d.get("name")] = d["unit"]
+    elif ev == "artifact":
+        r["artifacts"].append((d.get("path"), d.get("kind")))
+    elif ev == "progress":
+        r["progress"] = d.get("pct")
+    elif ev == "end":
+        r.update(status=d.get("status", "?"), end_ts=t, seconds=d.get("seconds"))
+        if d.get("error") and not r["first_error"]:
+            r["first_error"] = str(d["error"])[:300]
 
 
 def events(path, run_id):

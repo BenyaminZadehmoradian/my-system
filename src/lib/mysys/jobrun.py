@@ -11,15 +11,17 @@ issue (warning) tracking with quality gates, the failure knowledge base, lineage
 import glob
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 
-from . import config, expr, issues, lineage, queue
+from . import config, expr, issues, lineage, queue, safepath
 
 GiB = 2**30
 SERIES = queue.Q / "series"
@@ -128,6 +130,16 @@ class Runner:
         return s
 
     def procs(self):
+        """(pid, rss, cpu ticks) of the job's processes. With a memory-limited scope they are listed by the kernel
+        (cgroup.procs, a few lines) instead of reading every process in /proc every 2 seconds."""
+        cg = getattr(self, "cg", None)
+        if cg:
+            try:
+                pids = [int(x) for x in open(os.path.join(cg["scope"], "cgroup.procs")).read().split()]
+                me = os.getpid()
+                return [x for x in (queue.pid_info(p) for p in pids if p != me) if x]
+            except (OSError, ValueError):
+                pass                              # the scope is gone (job ended) or unreadable: the slow way
         return [x for x in queue._session_procs(os.getsid(0)) if x[0] != os.getpid()]
 
     def kill(self, seq_text):
@@ -375,8 +387,14 @@ class Runner:
             if not why and now - ver_t >= 3:      # XILINX_ALLOWED: stop a job that runs another tool version
                 ver_t = now
                 from . import versions
+                seen = self.__dict__.setdefault("_ver_ok", set())
                 for pid, _, _ in self.procs():
+                    tag = (pid, queue.proc_start(pid))   # each process is checked once (its exe does not change)
+                    if tag in seen:
+                        continue
                     bad = versions.check_proc(pid, j["cwd"])
+                    if not bad:
+                        seen.add(tag)
                     if bad:
                         why, self.version_bad = "version", bad
                         self.write_out(versions.message(bad, j["cwd"]) + " — stopping the job\n")
@@ -389,12 +407,48 @@ class Runner:
             time.sleep(2)
         rc = self.p.wait()
         th.join(timeout=10)
+        tp.join(timeout=5)              # the last progress/ERROR lines on fd 3 are read before the run ends
         stop.set()
+        if tf.is_alive():
+            tf.join(timeout=5)
         ser.close()
         return rc, why
 
     # ---------------------------------------------------------- main
     def execute(self):
+        """Run the job. Whatever goes wrong inside (a bad value in the job, a full disk), the job ends with a reason,
+        its run log gets an end event and its private folders are removed: a runner never dies silently."""
+        self.tmp_dir = self.shadow_dir = None
+        try:
+            return self._execute()
+        except BaseException as e:
+            if isinstance(e, SystemExit) and e.code in (0, None):
+                raise
+            why = f"the runner failed: {type(e).__name__}: {str(e)[:200]}"
+            try:
+                if getattr(self, "p", None) is not None and self.p.poll() is None:
+                    self.kill("TERM,5,KILL")
+            except Exception:
+                pass
+            try:
+                r = getattr(self, "run", None)
+                if r is not None and not getattr(r, "_ended", True):
+                    r.log("ERROR", why)
+                    r.end("failed", rc=1, error=why)
+            except Exception:
+                pass
+            try:
+                cur = queue.load(self.jid) or {}
+                if cur.get("state") not in queue.TERMINAL:
+                    queue.update(self.jid, state="failed", ended=time.time(), reason=why, retried=True)
+            except Exception:
+                pass
+            for d in (self.tmp_dir, self.shadow_dir if not config.get("KEEP_FAILED_SCRATCH") else None):
+                if d:
+                    shutil.rmtree(d, ignore_errors=True)
+            return 1
+
+    def _execute(self):
         sys.path.insert(0, str(config.MS / "runlog"))
         import msrun
         self.msrun = msrun
@@ -411,7 +465,7 @@ class Runner:
             except re.error:
                 pass
         self.logp = queue.LOGS / f"{jid}.log"
-        self.cap = int(float(config.get("QUEUE_LOG_MAX_MB") or 200) * 2**20)
+        self.cap = int((config.num("QUEUE_LOG_MAX_MB") or 200) * 2**20)
         self.logf = open(self.logp, "a")
         self.size = self.logf.tell()
         # ----- environment
@@ -429,15 +483,20 @@ class Runner:
         env["MSQ_OUTPUTS"] = str(outputs_file)
         if j.get("gpu_ids") is not None:
             env["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, j["gpu_ids"]))
-        tmp = Path(scratch_base(None)) / f"msq-tmp-{jid}-{j['attempt']}"
-        tmp.mkdir(parents=True, exist_ok=True)
+        # private folders with unpredictable names (mkdtemp: mode 0700, never an existing folder or link)
+        base = scratch_base(None)
+        os.makedirs(base, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(prefix=f"msq-tmp-{jid}-{j['attempt']}-", dir=base))
+        self.tmp_dir = tmp
         env["TMPDIR"] = str(tmp)
         # ----- shadow / scratch folder
         self.workdir = j["cwd"]
         shadow = None
         if j.get("scratch"):
-            shadow = Path(scratch_base(j["scratch"])) / f"msq-shadow-{jid}-{j['attempt']}"
-            shadow.mkdir(parents=True, exist_ok=True)
+            sb = scratch_base(j["scratch"])
+            os.makedirs(sb, exist_ok=True)
+            shadow = Path(tempfile.mkdtemp(prefix=f"msq-shadow-{jid}-{j['attempt']}-", dir=sb))
+            self.shadow_dir = shadow
             for e in os.listdir(j["cwd"]):
                 if e in ("msrun.jsonl", ".msq_done.json"):
                     continue
@@ -454,7 +513,7 @@ class Runner:
         t0 = time.time()
         if j.get("reattached") and j.get("remote_job") and j.get("started"):
             t0 = j["started"]                  # following a server job again after a restart: it started back then
-        queue.update(jid, run_id=self.run.run, started=t0, sid=os.getsid(0), pid=os.getpid())
+        queue.update(jid, run_id=self.run.run, started=t0, sid=os.getsid(0), pid=os.getpid(), **queue.proc_tag(os.getpid()))
         if j.get("created"):
             self.run.metric("queue_wait_s", round(t0 - j["created"]), "s")
         lineage.record(j, j.get("inputs"), "consumed", self.run.run)
@@ -528,10 +587,12 @@ class Runner:
         # ----- shadow: bring declared outputs back
         if shadow and state in ("done", "warning"):
             for pat in j.get("outputs") or []:
-                for f in glob.glob(os.path.join(shadow, pat), recursive=True):
+                for f in safepath.matches(shadow, pat, recursive=True):
                     if os.path.islink(f):
                         continue
                     dest = os.path.join(j["cwd"], os.path.relpath(f, shadow))
+                    if not safepath.inside(j["cwd"], dest):
+                        continue
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
                     if os.path.isdir(dest) and not os.path.islink(dest):
                         shutil.rmtree(dest)
@@ -570,8 +631,11 @@ class Runner:
         # ----- issues and quality gate
         with self.lock:
             self.logf.flush()
-        try:
-            text = Path(self.logp).read_text(errors="replace")[-50_000_000:]
+        try:                                      # only the end of a big log (seek), not the whole file in memory
+            with open(self.logp, "rb") as fh:
+                size = fh.seek(0, os.SEEK_END)
+                fh.seek(max(0, size - int((config.num("QUEUE_LOG_SCAN_MB") or 50) * 2**20)))
+                text = fh.read().decode(errors="replace")
         except OSError:
             text = ""
         found = issues.parse_text(text)
@@ -612,17 +676,13 @@ class Runner:
                 if said:
                     reason = f"{reason} — {said}"
             if not j.get("keep_incomplete") and j.get("outputs"):
-                for pat in j["outputs"]:
-                    for f in glob.glob(os.path.join(j["cwd"], pat)):
-                        try:
-                            shutil.rmtree(f) if os.path.isdir(f) and not os.path.islink(f) else os.remove(f)
-                        except OSError:
-                            pass
+                for pat in j["outputs"]:          # only inside the job folder (safepath), never ../ or /abs
+                    safepath.remove_inside(j["cwd"], pat)
         # ----- success side effects
         if state in ("done", "warning"):
             if j.get("protect"):
                 for pat in j.get("outputs") or []:
-                    for f in glob.glob(os.path.join(j["cwd"], pat)):
+                    for f in safepath.matches(j["cwd"], pat):
                         try:
                             os.chmod(f, os.stat(f).st_mode & ~0o222)
                         except OSError:
@@ -671,7 +731,8 @@ class Runner:
     def do_commands(self, env, t0):
         j = self.j
         if j.get("stub_mode"):
-            cmd = j.get("stub") or " ; ".join(f"mkdir -p $(dirname {o}) && touch {o}" for o in j.get("outputs") or []) or "true"
+            cmd = j.get("stub") or " ; ".join(f"mkdir -p \"$(dirname {shlex.quote(o)})\" && touch {shlex.quote(o)}"
+                                               for o in j.get("outputs") or [] if isinstance(o, str)) or "true"
             jj = dict(j, cmd=cmd, limit_memory=False)
         else:
             jj = j
@@ -715,7 +776,10 @@ class Runner:
         limit = queue.parse_duration(w.get("timeout")) if w.get("timeout") else None
         until_t = None
         if w.get("until"):
-            hh, mm = map(int, str(w["until"]).split(":"))
+            m_ = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", str(w["until"]))
+            if not m_ or int(m_.group(1)) > 23 or int(m_.group(2)) > 59:
+                return 1, f"wait: until must be a clock time HH:MM, not {w['until']!r} (use duration: for 8h)"
+            hh, mm = int(m_.group(1)), int(m_.group(2))
             lt = time.localtime()
             until_t = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, hh, mm, 0, 0, 0, -1))
             if until_t < t0:

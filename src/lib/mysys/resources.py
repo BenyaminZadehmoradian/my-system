@@ -46,6 +46,7 @@ def load():
 
 
 _ext_cache = {}
+_ext_good = {}                    # name -> (time, seats) of the last check that worked
 
 
 def external_use(name, cmd):
@@ -54,17 +55,29 @@ def external_use(name, cmd):
     c = _ext_cache.get(name)
     if c and now - c[0] < 60:
         return c[1]
-    used = 0
+    used = None
     try:
-        out = subprocess.run(cmd, shell=True, capture_output=True, text=True, errors="replace", timeout=30).stdout
+        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, errors="replace", timeout=30)
+        out = r.stdout
         m = re.search(r"Total of (\d+) licenses? in use", out)
         if m:
             used = int(m.group(1))
         else:
             nums = re.findall(r"^\s*(\d+)\s*$", out, re.M)
-            used = int(nums[-1]) if nums else 0
+            if nums and r.returncode == 0:
+                used = int(nums[-1])
+            elif r.returncode == 0 and not out.strip():
+                used = 0
     except (OSError, subprocess.SubprocessError, ValueError):
-        used = 0
+        used = None
+    if used is None:
+        # the check failed or timed out: "nothing in use" would start more jobs than there are seats. Keep the last
+        # good reading for up to 10 minutes, otherwise count every seat as taken (jobs wait until it answers again).
+        last = _ext_good.get(name)
+        used = last[1] if last and now - last[0] < 600 else 10 ** 6
+        _ext_cache[name] = (now, used)
+        return used
+    _ext_good[name] = (now, used)
     _ext_cache[name] = (now, used)
     return used
 

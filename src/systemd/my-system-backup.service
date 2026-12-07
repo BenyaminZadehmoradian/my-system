@@ -3,6 +3,7 @@ Description=my-system: encrypted backup (borg)
 
 [Service]
 Type=oneshot
+TimeoutStartSec=12h
 Nice=19
 IOSchedulingClass=idle
 Environment=MY_SYSTEM=@MS@

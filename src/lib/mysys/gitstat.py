@@ -9,9 +9,17 @@ import time
 from . import config, detect
 
 
+# a repository's own config can name programs git runs (core.fsmonitor, hooks, a pager, an external diff): a folder
+# unpacked from an archive or cloned from someone else must not run code during the daily status check
+SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "diff.external=",
+        "-c", "core.untrackedCache=false", "--no-optional-locks"]
+
+
 def _git(path, *args):
     try:
-        r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, errors="replace", timeout=60)
+        r = subprocess.run(["git", *SAFE, "-C", path, *args], capture_output=True, text=True, errors="replace",
+                           timeout=60, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"),
+                           stdin=subprocess.DEVNULL)
         return r.stdout if r.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):
         return ""

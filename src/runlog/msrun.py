@@ -20,6 +20,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import threading
 import time
 import traceback
 
@@ -151,6 +152,7 @@ class Run:
         self.stages = 0
         self._ended = False
         self._f = None
+        self._lock = threading.Lock()
 
     # -- low level
     def _w(self, ev, **kw):
@@ -158,8 +160,12 @@ class Run:
             raise RuntimeError("run not started")
         d = {"v": VERSION, "ts": _now(), "run": self.run, "ev": ev}
         d.update({k: v for k, v in kw.items() if v is not None})
-        self._f.write(json.dumps(d, ensure_ascii=False, default=str) + "\n")
-        self._f.flush()
+        line = json.dumps(d, ensure_ascii=False, default=str) + "\n"
+        with self._lock:                 # several threads (output, fd 3, follow) write to one run: whole lines only
+            if self._ended or self._f is None or self._f.closed:
+                return                   # an event after the end is dropped, never an error
+            self._f.write(line)
+            self._f.flush()
         if self.echo:
             print(f"[msrun] {ev} " + " ".join(f"{k}={v}" for k, v in kw.items() if v is not None), file=sys.stderr)
 
@@ -225,8 +231,9 @@ class Run:
             error = "failed"
         self._w("end", status=status, rc=rc if rc is not None else (0 if status == "ok" else 1),
                 seconds=round(time.time() - self._t0, 1), error=error)
-        self._ended = True
-        self._f.close()
+        with self._lock:
+            self._ended = True
+            self._f.close()
 
     # -- context manager
     def __enter__(self):

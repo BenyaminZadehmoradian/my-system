@@ -70,7 +70,7 @@ FLOW_HELP = """ms flow — steps, parameter sweeps and dependencies described in
 """
 
 EXAMPLE = '''name: s18_doe
-cwd: /mnt/data/benyamin/efpga/S18            # every folder below is relative to this
+cwd: ~/projects/demo                          # every folder below is relative to this
 defaults:
   tool: vivado                               # memory/CPU per job come from measured runs
   resources: {vivado_license: 1}             # define seats in config/resources.conf
@@ -860,14 +860,17 @@ def webhook_cmd(a):
     import secrets as sec
     port = int(a[a.index("--port") + 1]) if "--port" in a else 8765
     tok_f = queue.Q / "webhook_token"
-    if not tok_f.exists():
-        tok_f.write_text(sec.token_hex(16))
-        os.chmod(tok_f, 0o600)
+    if not tok_f.exists():                    # created private (0600) from the start, never readable by others
+        fd = os.open(tok_f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(sec.token_hex(16))
+    os.chmod(tok_f, 0o600)
     token = tok_f.read_text().strip()
+    import hmac
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
-            if self.headers.get("X-Token") != token:
+            if not hmac.compare_digest(str(self.headers.get("X-Token") or ""), token):
                 self.send_response(403)
                 self.end_headers()
                 return

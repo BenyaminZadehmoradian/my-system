@@ -11,6 +11,8 @@ warn() { WARN+=("$1"); echo "  !! $1"; }
 ok()   { echo "  ok $1"; }
 info() { echo "  -- $1"; }
 pyq() { "$PY" -c "import sys; sys.path.insert(0, '$MS/lib'); $1" 2>/dev/null; }
+# whole number from a config value or reading: "92.5" -> 92, "93%" -> 93, "" or junk -> the default ($2)
+int_or() { local v="${1%%%*}"; v="${v%%.*}"; v="${v//[^0-9-]/}"; [[ "$v" =~ ^-?[0-9]+$ ]] && echo "$v" || echo "$2"; }
 
 {
 echo "# Health — $MACHINE_LABEL — $(date '+%F %T')"
@@ -19,7 +21,8 @@ echo; echo "## Disks"
 # shellcheck disable=SC2086
 df -h / $DATA_DISKS $NET_SHARES 2>/dev/null
 pct=$(df --output=pcent / | tail -1 | tr -dc 0-9)
-[ "$pct" -ge "$SSD_WARN_PCT" ] && warn "root disk ${pct}% full" || ok "root disk ${pct}%"
+pct=$(int_or "$pct" 0)
+if [ "$pct" -ge "$(int_or "$SSD_WARN_PCT" 90)" ]; then warn "root disk ${pct}% full"; else ok "root disk ${pct}%"; fi
 for m in $DATA_DISKS $NET_SHARES; do
   mountpoint -q "$m" && ok "$m mounted" || warn "$m NOT mounted"
 done
@@ -33,11 +36,15 @@ echo; echo "## Memory / swap"
 free -h; swapon --show 2>/dev/null
 avail=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)
 total=$(awk '/MemTotal/{print int($2/1048576)}' /proc/meminfo)
-[ "$avail" -lt $(( total / 10 + 1 )) ] && warn "only ${avail} GB RAM available" || ok "${avail} GB RAM available"
+avail=$(int_or "$avail" 0); total=$(int_or "$total" 0)
+if [ "$avail" -lt $(( total / 10 + 1 )) ]; then warn "only ${avail} GB RAM available"; else ok "${avail} GB RAM available"; fi
 
 echo; echo "## CPU"
 t=$(pyq "from mysys import probes; print(probes.cpu_temp() or '')")
-[ -n "$t" ] && { [ "$t" -ge "${HOT_C:-90}" ] && warn "CPU ${t}°C" || ok "CPU ${t}°C"; }
+if [ -n "$t" ]; then
+  t=$(int_or "$t" 0)
+  if [ "$t" -ge "$(int_or "${HOT_C:-90}" 90)" ]; then warn "CPU ${t}°C"; else ok "CPU ${t}°C"; fi
+fi
 echo "load: $(cut -d' ' -f1-3 /proc/loadavg) on $(nproc) threads"
 th_out=$("$PY" "$MS/bin/ms" thermal check 2>/dev/null)          # cooling limits lost after a reboot, too hot today
 [ -n "$th_out" ] && echo "$th_out"
@@ -127,7 +134,7 @@ if [ -f "$st" ]; then
   if [ "$ls_" -gt 0 ]; then
     age=$(( ($(date +%s) - ls_) / 3600 ))
     echo "last success: $(date -d "@$ls_" '+%F %T') (${age} h ago)"
-    [ "$age" -le 48 ] && ok "backup fresh" || warn "last successful backup ${age} h ago"
+    if [ "$(int_or "$age" 9999)" -le 48 ]; then ok "backup fresh"; else warn "last successful backup ${age} h ago"; fi
   else
     warn "no successful backup yet"
   fi
@@ -135,7 +142,8 @@ if [ -f "$st" ]; then
   if [ -f "$vst" ]; then
     vr=$(grep -s '^last_run=' "$vst" | cut -d= -f2); vres=$(grep -s '^last_result=' "$vst" | cut -d= -f2)
     vage=$(( ($(date +%s) - ${vr:-0}) / 86400 ))
-    [ "$vres" = ok ] && [ "$vage" -le 40 ] && ok "restore test ($vage days ago)" || warn "restore test: $vres ($vage days ago)"
+    if [ "$vres" = ok ] && [ "$(int_or "$vage" 9999)" -le 40 ]; then ok "restore test ($vage days ago)"
+    else warn "restore test: $vres ($vage days ago)"; fi
   else
     info "restore test not run yet (1st of the month)"
   fi

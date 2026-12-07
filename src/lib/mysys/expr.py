@@ -10,8 +10,37 @@ abs/min/max/len/float/int/str are allowed; anything else is rejected.
 import ast
 import operator
 
-_BIN = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
-        ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow}
+MAX_LEN = 100_000             # longest string/tuple a result may have
+MAX_INT_BITS = 4096          # largest integer a result may have (9**9**9 would take minutes and gigabytes)
+
+
+def _size_ok(v):
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, int) and v.bit_length() > MAX_INT_BITS:
+        raise ExprError("number too large")
+    if isinstance(v, (str, tuple, list, bytes)) and len(v) > MAX_LEN:
+        raise ExprError("result too long")
+    return v
+
+
+def _pow(a, b):
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
+        if abs(b) > 1024 or (isinstance(a, int) and isinstance(b, int) and b > 0 and
+                             a not in (0, 1, -1) and b * max(1, abs(a).bit_length()) > MAX_INT_BITS):
+            raise ExprError("power too large")
+    return operator.pow(a, b)
+
+
+def _mul(a, b):
+    for x, y in ((a, b), (b, a)):                 # "x" * 10**9: string/tuple repetition
+        if isinstance(x, (str, tuple, list)) and isinstance(y, int) and len(x) * max(y, 0) > MAX_LEN:
+            raise ExprError("result too long")
+    return operator.mul(a, b)
+
+
+_BIN = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: _mul, ast.Div: operator.truediv,
+        ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: _pow}
 _CMP = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt,
         ast.GtE: operator.ge, ast.In: lambda a, b: a in b, ast.NotIn: lambda a, b: a not in b}
 _FUN = {"abs": abs, "min": min, "max": max, "len": len, "float": float, "int": int, "str": str, "round": round}
@@ -48,7 +77,7 @@ def _ev(n, names):
         vals = [_ev(v, names) for v in n.values]
         return all(vals) if isinstance(n.op, ast.And) else any(vals)
     if isinstance(n, ast.BinOp) and type(n.op) in _BIN:
-        return _BIN[type(n.op)](_ev(n.left, names), _ev(n.right, names))
+        return _size_ok(_BIN[type(n.op)](_ev(n.left, names), _ev(n.right, names)))
     if isinstance(n, ast.Compare):
         left = _ev(n.left, names)
         for op, right in zip(n.ops, n.comparators):
@@ -65,6 +94,8 @@ def _ev(n, names):
 
 
 def evaluate(text, names=None):
+    if len(str(text)) > 10_000:
+        raise ExprError("expression too long")
     try:
         tree = ast.parse(str(text).strip(), mode="eval")
     except SyntaxError as e:

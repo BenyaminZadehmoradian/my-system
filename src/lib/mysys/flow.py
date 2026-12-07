@@ -3,7 +3,7 @@
 Minimal example (`ms flow example` prints a complete one):
 
     name: s18_doe
-    cwd: /mnt/data/benyamin/efpga/S18
+    cwd: ~/projects/demo
     defaults: {tool: vivado, retries: 1, retry_on: [oom], timeout: auto}
     steps:
       - name: synth
@@ -32,11 +32,12 @@ import os
 import random
 import re
 import shutil
+import threading
 import subprocess
 import time
 from pathlib import Path
 
-from . import capacity, config, expr, probes, queue
+from . import capacity, config, expr, probes, queue, safepath
 
 FLOWS = queue.Q / "flows"
 SCHED = queue.Q / "schedules.json"
@@ -342,6 +343,9 @@ def expand(flow, overrides=None, sample=None, seed=None):
             for k in PASS_KEYS:
                 if k in opts and k not in ("secrets",):
                     spec[k] = opts[k]
+            for kind in ("outputs", "temp"):       # only files inside the step's folder may be deleted
+                for e in safepath.check_patterns(spec[kind], kind):
+                    errors.append(f"{iw}: {e}")
             for k in ("timeout", "idle_timeout"):
                 if k in opts:
                     v = opts[k]
@@ -831,12 +835,8 @@ def react(sched, jobs):
             continue
         users = [x for x in jobs if j["id"] in (x.get("depends") or [])]
         if all(x["state"] in queue.TERMINAL for x in users):
-            for pat in j["temp"]:
-                for f in glob.glob(os.path.join(j["cwd"], pat)):
-                    try:
-                        shutil.rmtree(f) if os.path.isdir(f) and not os.path.islink(f) else os.remove(f)
-                    except OSError:
-                        pass
+            for pat in j["temp"]:                 # only inside the job folder (safepath)
+                safepath.remove_inside(j["cwd"], pat)
             queue.update(j["id"], temp_cleaned=True)
 
 
@@ -856,45 +856,77 @@ def _hook(cmd, rec, status):
 
 
 def finish_flows(sched):
+    """Flows whose jobs are all finished: run their hooks and tell the user. The hooks (on_success: ... can run for
+    up to an hour) run in a background thread, so the scheduler keeps starting and guarding jobs meanwhile."""
     for rec in flows():
         if rec.get("notified"):
+            continue
+        if rec.get("hooks_started"):
+            if time.time() - rec["hooks_started"] > 2 * 3600 and rec.get("hooks_pid") != os.getpid():
+                rec["hooks_run"] = {"note": "the scheduler restarted while the hooks ran"}
+                _flow_done(sched, rec, rec.get("hooks_status") or "failed", {})
             continue
         cnt, done, ok = flow_state(rec)
         if not done:
             continue
-        js = flow_jobs(rec)
-        t0 = min((j.get("started") or j["created"]) for j in js) if js else time.time()
-        t1 = max((j.get("ended") or time.time()) for j in js) if js else time.time()
-        summary = ", ".join(f"{v} {k}" for k, v in sorted(cnt.items()))
-        cancelled = cnt.get("cancelled", 0) > 0
-        status = "ok" if ok else ("cancelled" if cancelled and not any(j["state"] in ("failed", "timeout") for j in js) else "failed")
-        prev = _prev_status(rec)
+        status, todo, prev = _flow_outcome(rec, cnt, ok)
         hooks = rec.get("hooks") or {"on_success": rec.get("on_success"), "on_failure": rec.get("on_failure")}
-        ran = {}
-        todo = [("on_success" if ok else "on_failure")]
-        if prev is not None and prev != status:
-            todo.append("on_change")
-        if ok and prev in ("failed", "cancelled"):
-            todo.append("on_fixed")
-        if not ok and prev == "ok":
-            todo.append("on_regression")
-        if cancelled:
-            todo.append("on_cancel")
-        todo.append("on_exit")
-        for h in todo:
-            if hooks.get(h):
-                ran[h] = _hook(hooks[h], rec, status)
-        rec.update(notified=True, finished=time.time(), status=status, summary=summary, hooks_run=ran, prev_status=prev)
+        cmds = [(h, hooks[h]) for h in todo if hooks.get(h)]
+        if not cmds:
+            _flow_done(sched, rec, status, {})
+            continue
+        rec.update(hooks_started=time.time(), hooks_pid=os.getpid(), hooks_status=status)
         save_flow(rec)
-        mode = rec.get("notify_mode", "always")
-        tell = rec.get("notify", True) and (
-            mode == "always" or (mode == "failing" and status != "ok") or (mode == "change" and prev is not None and prev != status)
-            or (mode == "problem" and ((status != "ok" and prev in (None, "ok")) or (ok and prev in ("failed", "cancelled")))))
-        if tell:
-            fail = [j for j in js if j["state"] not in queue.SUCCESS and not j.get("cond_skip")]
-            word = "back to OK" if ok and prev in ("failed", "cancelled") else ("finished" if ok else status.upper())
-            detail = f"{summary} · {queue_hms(t1 - t0)}" + (f" · first problem: #{fail[0]['id']} {fail[0]['name']}: {fail[0]['reason']}" if fail else "")
-            sched.notify(f"Flow {word}: {rec['name']}", detail, "default" if ok else "high", "white_check_mark" if ok else "warning")
+
+        def work(rec=rec, cmds=cmds, status=status):
+            ran = {}
+            for h, c in cmds:
+                ran[h] = _hook(c, rec, status)
+            try:
+                _flow_done(sched, load_flow(rec["id"]), status, ran)
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True, name=f"flow-hooks-{rec['id']}").start()
+
+
+def _flow_outcome(rec, cnt, ok):
+    js = flow_jobs(rec)
+    cancelled = cnt.get("cancelled", 0) > 0
+    status = "ok" if ok else ("cancelled" if cancelled and not any(j["state"] in ("failed", "timeout") for j in js) else "failed")
+    prev = _prev_status(rec)
+    todo = [("on_success" if ok else "on_failure")]
+    if prev is not None and prev != status:
+        todo.append("on_change")
+    if ok and prev in ("failed", "cancelled"):
+        todo.append("on_fixed")
+    if not ok and prev == "ok":
+        todo.append("on_regression")
+    if cancelled:
+        todo.append("on_cancel")
+    todo.append("on_exit")
+    return status, todo, prev
+
+
+def _flow_done(sched, rec, status, ran):
+    cnt, done, ok = flow_state(rec)
+    ok = status == "ok"
+    js = flow_jobs(rec)
+    t0 = min((j.get("started") or j["created"]) for j in js) if js else time.time()
+    t1 = max((j.get("ended") or time.time()) for j in js) if js else time.time()
+    summary = ", ".join(f"{v} {k}" for k, v in sorted(cnt.items()))
+    prev = _prev_status(rec)
+    rec.update(notified=True, finished=time.time(), status=status, summary=summary, prev_status=prev,
+               hooks_run=rec.get("hooks_run") or ran)
+    save_flow(rec)
+    mode = rec.get("notify_mode", "always")
+    tell = rec.get("notify", True) and (
+        mode == "always" or (mode == "failing" and status != "ok") or (mode == "change" and prev is not None and prev != status)
+        or (mode == "problem" and ((status != "ok" and prev in (None, "ok")) or (ok and prev in ("failed", "cancelled")))))
+    if tell:
+        fail = [j for j in js if j["state"] not in queue.SUCCESS and not j.get("cond_skip")]
+        word = "back to OK" if ok and prev in ("failed", "cancelled") else ("finished" if ok else status.upper())
+        detail = f"{summary} · {queue_hms(t1 - t0)}" + (f" · first problem: #{fail[0]['id']} {fail[0]['name']}: {fail[0]['reason']}" if fail else "")
+        sched.notify(f"Flow {word}: {rec['name']}", detail, "default" if ok else "high", "white_check_mark" if ok else "warning")
 
 
 def queue_hms(s):
@@ -1113,18 +1145,41 @@ def pause_schedule(sid, paused=True):
     SCHED.write_text(json.dumps(sc, indent=1))
 
 
+GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+_FETCHING = {}                    # repo -> (thread, started)
+
+
+def _fetch_bg(repo):
+    """git fetch in a background thread (up to 2 minutes on a slow network must not stop the scheduler);
+    the new commit is seen on the next schedule check."""
+    th, t = _FETCHING.get(repo, (None, 0))
+    if th is not None and th.is_alive() or time.time() - t < 50:
+        return
+
+    def run():
+        try:
+            subprocess.run(["git"] + GIT_SAFE + ["-C", repo, "fetch", "--quiet"], capture_output=True, timeout=120,
+                           stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    th = threading.Thread(target=run, daemon=True, name=f"git-fetch-{os.path.basename(repo)}")
+    _FETCHING[repo] = (th, time.time())
+    th.start()
+
+
 def _git_head(repo, ref, remote=False):
     try:
         if remote:
-            subprocess.run(["git", "-C", repo, "fetch", "--quiet"], capture_output=True, timeout=120)
-        return subprocess.run(["git", "-C", repo, "rev-parse", ref], capture_output=True, text=True, errors="replace", timeout=10).stdout.strip()
+            _fetch_bg(repo)
+        return subprocess.run(["git"] + GIT_SAFE + ["-C", repo, "rev-parse", ref], capture_output=True, text=True,
+                              errors="replace", timeout=10).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return ""
 
 
 def _changed_paths(repo, a, b):
     try:
-        out = subprocess.run(["git", "-C", repo, "diff", "--name-only", a, b], capture_output=True, text=True, errors="replace", timeout=30).stdout
+        out = subprocess.run(["git"] + GIT_SAFE + ["-C", repo, "diff", "--name-only", a, b], capture_output=True, text=True, errors="replace", timeout=30).stdout
         return [x for x in out.splitlines() if x]
     except (OSError, subprocess.TimeoutExpired):
         return []

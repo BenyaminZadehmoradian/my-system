@@ -3,7 +3,8 @@ Description=my-system: watcher (disk, heat, jobs, metrics)
 
 [Service]
 Type=oneshot
+TimeoutStartSec=2min
 Nice=19
 IOSchedulingClass=idle
 Environment=MY_SYSTEM=@MS@
-ExecStart=/usr/bin/python3 @MS@/bin/ms watch
+ExecStart=/usr/bin/python3 -I @MS@/bin/ms watch

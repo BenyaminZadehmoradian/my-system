@@ -11,11 +11,12 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PyQt6.QtCore import QDateTime, QPoint, QPointF, QProcess, QProcessEnvironment, QRect, QRectF, QSize, Qt, QTimer, QUrl
+from PyQt6.QtCore import QDateTime, QEventLoop, QPoint, QPointF, QProcess, QProcessEnvironment, QRect, QRectF, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import (QBrush, QColor, QDesktopServices, QFont, QIcon, QLinearGradient, QPainter,
                          QPainterPath, QPalette, QPen)
 from PyQt6.QtWidgets import (
@@ -150,13 +151,8 @@ def dur(sec):
 
 
 def disk(path):
-    try:
-        if path != "/" and not os.path.ismount(path):
-            return None
-        u = shutil.disk_usage(path)
-        return u.used, u.free, u.total
-    except OSError:
-        return None
+    """(used, free, total) like df and the rest of my-system (probes.disk): the percentage is of the space you can use."""
+    return PR.disk(path)
 
 
 def report_days():
@@ -502,9 +498,27 @@ def run_rc(cmd, timeout=30):
     """(exit code, output) of a helper command for a dialog. Never raises: a command that hangs or is missing
     gives a message (exit code 124 / 127) instead of an error that would stop the handler half-way."""
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout,
-                           env=dict(os.environ, MS_GUI="1"))
-        return r.returncode, (r.stdout or "") + (r.stderr or "")
+        # the command runs in a helper thread; meanwhile the window keeps drawing itself (no frozen window for up to
+        # a minute) but takes no clicks, so a handler is never entered twice
+        res = {}
+
+        def work():
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout,
+                                   env=dict(os.environ, MS_GUI="1"))
+                res["v"] = (r.returncode, (r.stdout or "") + (r.stderr or ""))
+            except BaseException as e:               # handed to the caller below
+                res["e"] = e
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        app = QApplication.instance()
+        while th.is_alive():
+            if app is not None:
+                app.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents, 50)
+            th.join(0.03)
+        if "e" in res:
+            raise res["e"]
+        return res["v"]
     except subprocess.TimeoutExpired:
         return 124, (f"No answer within {timeout} s: {' '.join(str(c) for c in cmd[-4:])}\n"
                      "(the machine or a server is busy; try again in a moment)")
@@ -910,7 +924,8 @@ class StoragePage(Page):
         if not d:
             return "", None
         pct = d[0] / d[2] * 100
-        return f"root {pct:.0f}%", ("ok" if pct < 90 else "warn" if pct < 93 else "bad")
+        warn = CFG.num("SSD_WARN_PCT") or 90
+        return f"root {pct:.0f}%", ("ok" if pct < warn else "warn" if pct < min(99.0, warn + 5) else "bad")
 
 
 class BackupPage(Page):

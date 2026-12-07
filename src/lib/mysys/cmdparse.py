@@ -39,7 +39,7 @@ class Cmd:
 
 
 def _tokens(text):
-    lex = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=";&|(){}")
+    lex = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=";&|()")     # not {}: ${X}ado stays one word
     lex.whitespace_split = True
     try:
         return list(lex)
@@ -87,8 +87,12 @@ def commands(text, cwd=None, depth=0):
         argv = _strip_wrappers(cur)
         if argv:
             prog = os.path.basename(argv[0])
-            if prog == "cd" and len(argv) > 1 and cdir is not None:
-                cdir = os.path.normpath(os.path.join(cdir, os.path.expanduser(argv[1])))
+            if prog in ("cd", "pushd") and cdir is not None:
+                tgt = next((a for a in argv[1:] if not a.startswith("-") or a == "-"), "~")
+                if tgt == "-":
+                    cdir = None                            # unknown: checks treat relative paths conservatively
+                else:
+                    cdir = os.path.normpath(os.path.join(cdir, os.path.expanduser(tgt)))
             out.append(Cmd(argv, dict(assign), cdir))
             cflag = next((k for k, a in enumerate(argv[1:], 1) if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a)), None)
             if prog in SHELLS and cflag and cflag + 1 < len(argv):     # bash -c / -lc / -xc STR

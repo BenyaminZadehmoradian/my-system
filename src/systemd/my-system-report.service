@@ -3,7 +3,8 @@ Description=my-system: monthly full system report
 
 [Service]
 Type=oneshot
+TimeoutStartSec=15min
 Nice=19
 IOSchedulingClass=idle
 Environment=MY_SYSTEM=@MS@
-ExecStart=/usr/bin/python3 @MS@/bin/ms report --notify
+ExecStart=/usr/bin/python3 -I @MS@/bin/ms report --notify

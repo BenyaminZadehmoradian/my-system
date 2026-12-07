@@ -18,6 +18,17 @@ low "$PY" "$MS/bin/ms" log index > /dev/null 2>&1
 low "$PY" "$MS/bin/ms" software scan > /dev/null 2>&1
 low "$PY" "$MS/bin/ms" software audit --weekly > /dev/null 2>&1
 low "$PY" "$MS/bin/ms" housekeeping > /dev/null 2>&1
+# originals kept after `ms move` (MOVE_KEEP_ORIGINAL_H, default 24 h): removed once that time has passed
+if [ -s "$MS/state/moved_originals.txt" ]; then
+  kh="${MOVE_KEEP_ORIGINAL_H:-24}"; kh="${kh%%.*}"; [[ "$kh" =~ ^[0-9]+$ ]] || kh=24; keep_s=$(( kh * 3600 ))
+  now=$(date +%s); : > "$MS/state/moved_originals.new"
+  while read -r t path; do
+    [ -n "$path" ] && [ -d "$path" ] || continue
+    case "$(basename "$path")" in .*.ms-moved-*) ;; *) continue;; esac
+    if [ $(( now - t )) -ge "$keep_s" ]; then rm -rf -- "$path"; else echo "$t $path" >> "$MS/state/moved_originals.new"; fi
+  done < "$MS/state/moved_originals.txt"
+  mv "$MS/state/moved_originals.new" "$MS/state/moved_originals.txt"
+fi
 nice -n 19 "$MS/bin/health_check.sh" "$DAY/health.txt" > "$DAY/summary.txt"
 status=$?
 "$PY" "$MS/bin/ms" ai-context > /dev/null 2>&1

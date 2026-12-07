@@ -13,7 +13,22 @@ STATE="$MS/state/backup_status"
 LOGDIR="$MS/reports/backup"
 mkdir -p "$LOGDIR" "$MS/state"
 LOG="$LOGDIR/$(date +%F_%H%M).log"
-export BORG_REPO="$REPO" BORG_PASSCOMMAND="secret-tool lookup $KEYRING_ATTR"
+# The desktop keyring is locked or missing while nobody is logged in (after a reboot): the passphrase may then come
+# from a file only you can read, state/borg-passphrase (chmod 600; create it yourself if nightly backups run without
+# a desktop login).
+PASSFILE="$MS/state/borg-passphrase"
+pass_ok() {
+  secret-tool lookup $KEYRING_ATTR >/dev/null 2>&1 && { echo keyring; return 0; }
+  if [ -f "$PASSFILE" ] && [ -O "$PASSFILE" ] && [ "$(stat -c %a "$PASSFILE")" = 600 ]; then echo file; return 0; fi
+  return 1
+}
+src_kind=$(pass_ok) || src_kind=""
+if [ "$src_kind" = file ]; then
+  export BORG_PASSCOMMAND="cat $PASSFILE"
+else
+  export BORG_PASSCOMMAND="secret-tool lookup $KEYRING_ATTR"
+fi
+export BORG_REPO="$REPO"
 
 prev_success=$(grep -s '^last_success=' "$STATE" | cut -d= -f2)
 write_state() {
@@ -35,7 +50,7 @@ echo "== backup started $(date '+%F %T')" > "$LOG"
 [ -n "$REPO" ] || fail "no repository configured (ms backup-setup)"
 mnt=$(df --output=target "$(dirname "$REPO")" 2>/dev/null | tail -1)
 [ -d "$REPO" ] || fail "repository $REPO not reachable (is ${mnt:-its disk} mounted?)"
-secret-tool lookup $KEYRING_ATTR >/dev/null 2>&1 || fail "passphrase not in keyring (ms backup-setup)"
+[ -n "$src_kind" ] || fail "passphrase not available: the keyring is locked or empty (no desktop login?). Run ms backup-setup, or for backups without a login put it in $PASSFILE (chmod 600)"
 
 mapfile -t SRC < <(grep -v '^\s*#' "$MS/config/backup_sources.txt" | sed '/^\s*$/d' | sed "s|^~|$HOME|")
 EXIST=()
@@ -50,11 +65,17 @@ nice -n 19 ionice -c3 borg create --stats --compression "$COMPRESSION" --exclude
 rc=$?
 [ $rc -ge 2 ] && fail "borg create exit $rc — see $LOG"
 borg prune --keep-daily "$KEEP_DAILY" --keep-weekly "$KEEP_WEEKLY" --keep-monthly "$KEEP_MONTHLY" >> "$LOG" 2>&1
+prc=$?
 borg compact >> "$LOG" 2>&1
+crc=$?
 
 size=$(grep -m1 '^This archive:' "$LOG" | awk '{print $(NF-1), $NF}')
 prev_success=$(date +%s)
 result=ok; [ $rc -eq 1 ] && result="ok (with warnings)"
+if [ $prc -ge 2 ] || [ $crc -ge 2 ]; then          # the archive is saved, but old ones were not removed
+  result="ok (with warnings: prune exit $prc, compact exit $crc — the repository keeps growing; see $LOG)"
+  "$MS/bin/notify.sh" "Backup: cleanup failed" "prune exit $prc, compact exit $crc — old archives were not removed" default warning
+fi
 write_state "$result" "$ARCHIVE" "$size"
 echo "== done $(date '+%F %T') — $result, new data: $size" | tee -a "$LOG"
 "$MS/bin/notify.sh" "Backup done" "$ARCHIVE — new data: ${size:-?}" min floppy_disk

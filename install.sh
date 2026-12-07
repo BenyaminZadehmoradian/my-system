@@ -15,13 +15,15 @@ say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 ask() { [ $YES = 1 ] && return 0; read -rp "$1 [Y/n] " a; case "${a:-Y}" in n|N) return 1;; *) return 0;; esac; }
 
 [ -x "$PY" ] || { echo "python3 is required"; exit 1; }
+"$PY" -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
+  || { echo "my-system needs Python 3.10 or newer at $PY (found $("$PY" -V 2>&1))"; exit 1; }
 [ "$(id -u)" = 0 ] && [ -z "${MS_ALLOW_ROOT:-}" ] && { echo "run as your normal user (sudo is asked when needed)"; exit 1; }
 say "Installing my-system $(cat "$SRC/lib/mysys/__init__.py" | sed -n 's/__version__ = "\(.*\)"/\1/p') into $MS"
 
 # ---- 1. dependencies -------------------------------------------------------
 need=()
 "$PY" -c 'import PyQt6.QtWidgets' 2>/dev/null || need+=(python3-pyqt6)
-"$PY" -c 'import yaml' 2>/dev/null || need+=(python3-yaml)
+"$PY" -I -c 'import yaml' 2>/dev/null || need+=(python3-yaml)
 for c in curl:curl git:git secret-tool:libsecret-tools borg:borgbackup tsp:task-spooler notify-send:libnotify-bin; do
   command -v "${c%%:*}" >/dev/null || need+=("${c##*:}")
 done
@@ -83,8 +85,18 @@ for f in "$MS"/systemd/*.service "$MS"/systemd/*.timer; do
 done
 sed "s|@MS@|$MS|g" "$MS/systemd/my-system.desktop" > "$HOME/.local/share/applications/my-system.desktop"
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
-ln -sfn "$MS/bin/ms" "$HOME/.local/bin/ms"
-ln -sfn "$MS/bin/vrun.sh" "$HOME/.local/bin/vrun"
+# a file of yours at the same place (not a link made by my-system) is kept as NAME.before-my-system
+safe_link() {
+  local target="$1" link="$2"
+  if [ -e "$link" ] || [ -L "$link" ]; then
+    case "$(readlink "$link" 2>/dev/null)" in "$MS"/*) ;; *)
+      mv -n "$link" "$link.before-my-system" && echo "note: your $link was kept as $link.before-my-system";;
+    esac
+  fi
+  ln -sfn "$target" "$link"
+}
+safe_link "$MS/bin/ms" "$HOME/.local/bin/ms"
+safe_link "$MS/bin/vrun.sh" "$HOME/.local/bin/vrun"
 systemctl --user daemon-reload
 systemctl --user enable --now my-system-watch.timer my-system-daily.timer my-system-digest.timer my-system-report.timer >/dev/null
 systemctl --user enable my-system-queue.service >/dev/null 2>&1
@@ -110,13 +122,20 @@ text = old.sub("", text)
 text = re.sub(r"<!-- my-system:begin -->.*?<!-- my-system:end -->\n?", "", text, flags=re.S).strip("\n")
 block = open(ms + "/ai/claude/CLAUDE.md.template").read().replace("@MS@", ms)
 text = text.rstrip() + ("\n\n" if text.strip() else "") + "<!-- my-system:begin -->\n" + block + "<!-- my-system:end -->\n"
-open(path, "w").write(text)
+import os
+path = os.path.realpath(path)            # a CLAUDE.md that is a link (dotfiles) stays a link
+tmp = path + ".tmp"
+with open(tmp, "w") as f:                 # written beside it, then swapped in: a power cut never leaves it empty
+    f.write(text)
+    f.flush()
+    os.fsync(f.fileno())
+os.replace(tmp, path)
 EOF
-ln -sfn "$MS/state/AGENTS.md" "$HOME/AGENTS.md"
+safe_link "$MS/state/AGENTS.md" "$HOME/AGENTS.md"
 # MCP server for Claude Code (ask my-system for capacity, queue jobs, read run logs)
 if command -v claude >/dev/null; then
   claude mcp remove --scope user my-system >/dev/null 2>&1 || true
-  claude mcp add --scope user my-system -- /usr/bin/python3 "$MS/bin/ms" mcp >/dev/null 2>&1 \
+  claude mcp add --scope user my-system -- /usr/bin/python3 -I "$MS/bin/ms" mcp >/dev/null 2>&1 \
     && echo "MCP server 'my-system' registered for Claude Code" || echo "note: could not register the MCP server (claude mcp add)"
 fi
 

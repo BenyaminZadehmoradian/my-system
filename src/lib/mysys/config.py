@@ -71,7 +71,32 @@ def _expand(v):
     return os.path.expandvars(os.path.expanduser(v))
 
 
+_CACHE = {"key": None, "conf": None}
+
+
+def _stamp():
+    out = []
+    for f in (CONF / "my_system.conf", CONF / "queue.conf"):
+        try:
+            st = f.stat()
+            out.append((st.st_mtime_ns, st.st_size, st.st_ino))
+        except OSError:
+            out.append(None)
+    return (str(CONF), tuple(out))
+
+
 def load():
+    """The settings (DEFAULTS + config files). Parsed once and kept until a file changes (mtime/size): the
+    scheduler asked for them about 70 times per round."""
+    key = _stamp()
+    if _CACHE["key"] == key and _CACHE["conf"] is not None:
+        return dict(_CACHE["conf"])
+    conf = _load()
+    _CACHE.update(key=key, conf=conf)
+    return dict(conf)
+
+
+def _load():
     conf = dict(DEFAULTS)
     lines = []
     for f in (CONF / "my_system.conf", CONF / "queue.conf"):
@@ -98,11 +123,29 @@ def get(key, default=None):
     return load().get(key, default)
 
 
-def num(key):
+BAD_VALUES = {}               # key -> value that is not a number (reported by ms doctor and the daily report)
+
+
+def to_num(v):
+    """'93', '93.5', ' 93% ', '4G' -> float; ValueError otherwise."""
+    t = str(v).strip().rstrip("%").strip()
+    if t[-1:].upper() in ("G", "M", "K") and t[:-1].strip():
+        t = t[:-1]
+    return float(t)
+
+
+def num(key, default=None):
+    """A number from the config. A value that is not a number (SSD_WARN_PCT="93%" is read as 93) falls back to the
+    default instead of stopping the caller, and is remembered in BAD_VALUES."""
+    v = load().get(key, DEFAULTS.get(key, "0" if default is None else default))
     try:
-        return float(load().get(key, DEFAULTS.get(key, "0")))
-    except ValueError:
-        return float(DEFAULTS.get(key, "0"))
+        return to_num(v) if str(v).strip() else float(DEFAULTS.get(key, default or 0) or 0)
+    except (ValueError, TypeError):
+        BAD_VALUES[key] = v
+        try:
+            return to_num(DEFAULTS.get(key, default if default is not None else "0"))
+        except (ValueError, TypeError):
+            return 0.0
 
 
 def words(key):
