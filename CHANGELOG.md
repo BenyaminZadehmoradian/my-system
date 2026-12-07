@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.28.5 — 2026-12-07
+- ISE's license error on a server ("ERROR:Security:12 - No 'xc7k410t' feature version 2013.10 was available") is
+  now recognised like Vivado's: the job runs once more here, and later jobs for that device are not sent to that
+  server (`ms remote tools` lists it). 30 ISE jobs of a flow failed on Titan so without running again here.
+  (feedback #2)
+
 ## 1.28.4 — 2026-12-02
 - A server job's temporary folder on the node (`/tmp/msq-ID-…`) is also removed when the job is stopped (cancel,
   time limit), not only when it ends normally; 26 such folders were left on 5 Titan nodes. Each job also removes

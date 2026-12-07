@@ -188,6 +188,30 @@ def test_node_tmp_cleanup():
     assert not os.path.exists(w) and q.returncode == 143, (q.returncode, os.listdir(t))
 
 
+def test_ise_license_failure_on_the_server():
+    """ISE's license error there: the job runs once more here, and the device is remembered as unlicensed."""
+    out, notes, tmp, ms, env = TR.run(r"""
+from mysys import remote
+assert remote.license_devices("ERROR:Security:12 - No 'xc7k410t' feature version 2013.10 was available (-5)") == {"xc7k410t"}
+assert remote.license_devices("WARNING: [Common 17-348] valid license was not found for feature 'Implementation' and/or device 'xc7vx485t'") == {"xc7vx485t"}
+d = os.path.join(W, "ise"); os.makedirs(d)
+lines = ['if case "$PWD" in */jobs/msq/*) true;; *) false;; esac; then',          # on the "server"
+         "  echo \"ERROR:Security:12 - No 'xc7k410t' feature version 2013.10 was available (-5)\"",
+         "  echo 'ERROR:Map:258 - A problem was encountered attempting to get the license'; exit 1",
+         "fi", "echo 'map ok here'"]
+open(os.path.join(d, "run.sh"), "w").write("\n".join(lines) + "\n")
+open(os.path.join(d, "top.xise"), "w").write('<property xil_pn:name="Device" xil_pn:value="xc7k410t"/>\n')
+a = queue.submit("bash run.sh", cwd=d, name="nc4_lic", mem_gb=1, cores=1)
+assert until(lambda: st(a["id"]) in queue.TERMINAL, 120), queue.load(a["id"])
+j = queue.load(a["id"]); log = open(queue.LOGS / f"{a['id']}.log").read()
+assert "no license there for xc7k410t" in log and "map ok here" in log and j["state"] == "done", (j["state"], log[-2000:])
+assert "xc7k410t" in remote.unlicensed(remote.get("titan"))
+assert remote.unlicensed_parts({"cmd": "bash run.sh", "cwd": d}, remote.get("titan")) == ["xc7k410t"]
+print("LIC-OK")
+""", offload="prefer", extra="tools = *\n")
+    assert "LIC-OK" in out, out
+
+
 if __name__ == "__main__":
     t0 = time.time()
     for k, fn in list(globals().items()):

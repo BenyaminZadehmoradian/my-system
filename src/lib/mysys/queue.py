@@ -722,7 +722,7 @@ def _launch(j, gpu_ids=None, keep_start=False):
 FALLBACK_BURST = 8                     # this many server-side failures within 10 minutes pause sending for an hour
 # exit codes of the link to the server, not of the job's own command: 3 upload, 4 sbatch, 5 no results came back,
 # 90-92 the node could not prepare the job (remote.EARLY_EXIT), 126/127 program not found or not runnable there
-SERVER_SIDE_RC = {3, 4, 5, 90, 91, 92, 126, 127}
+SERVER_SIDE_RC = {3, 4, 5, 90, 91, 92, 93, 126, 127}
 
 
 def server_side_failure(j):

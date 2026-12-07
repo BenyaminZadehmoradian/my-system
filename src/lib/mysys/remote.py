@@ -875,7 +875,7 @@ def run_job(jid):
                 text = dec.decode(log_part)
                 sys.stdout.write(text)
                 lic_buf = (lic_buf + text)[-8000:]          # a message cut between two polls is still found
-                no_lic |= {d.lower() for d in LICENSE_RX.findall(lic_buf)}
+                no_lic |= license_devices(lic_buf)
                 sys.stdout.flush()
             if st != last_state:
                 if st:
@@ -909,7 +909,7 @@ def run_job(jid):
     if rest:
         sys.stdout.write(rest)
         sys.stdout.flush()
-        no_lic |= {d.lower() for d in LICENSE_RX.findall(lic_buf + rest)}
+        no_lic |= license_devices(lic_buf + rest)
     if no_lic:
         save_unlicensed(r, no_lic)
         print(f"[{r['name']}] no license there for {', '.join(sorted(no_lic))}: later jobs for "
@@ -974,6 +974,10 @@ def run_job(jid):
     if job_rc == 0 and os.environ.get("MSQ_REMOTE_KEEP") != "1" and not kept:
         if _own_job_dir(r, rdir):                  # never anything but this job's own folder
             ssh(r, f"rm -rf {shlex.quote(rdir)}", 120)
+    if job_rc != 0 and no_lic:
+        # it failed because the server has no license for its device: not the job's fault, run it once here
+        print(f"[{r['name']}] it failed for lack of a license there ({', '.join(sorted(no_lic))})", flush=True)
+        return LICENSE_RC
     return job_rc
 
 
@@ -1102,7 +1106,8 @@ def _uses(j, progs):
 # family (zu, ku, vu, …), so an application note (XAPP1247) or an IP name (xadc_wiz) is not taken for a part.
 PART_RX = re.compile(r"\b(x[caq](?:zu|ku|vu|au|vc|ve|vm|vp|vh|v|s|k|u)?\d[0-9a-z]*(?:-[0-9a-z]+){0,3})\b", re.I)
 _PARTS_CACHE = {}
-PART_FILES = (".tcl", ".xpr", ".cfg", ".ini", ".sh", ".mk", ".json", ".yaml", ".yml")
+PART_FILES = (".tcl", ".xpr", ".cfg", ".ini", ".sh", ".mk", ".json", ".yaml", ".yml",
+              ".xise", ".xst", ".prj", ".ucf", ".opt", "Makefile")       # ISE projects name the part there
 
 
 def save_devices(name, devices):
@@ -1122,7 +1127,17 @@ def devices(name):
         return None
 
 
-LICENSE_RX = re.compile(r"valid license was not found for feature '[^']*' and/or device '([A-Za-z0-9_]+)'")
+# Vivado: "valid license was not found for feature 'Implementation' and/or device 'xc7k410t'"
+# ISE:    "ERROR:Security:12 - No 'xc7k410t' feature version 2013.10 was available (-5)"
+LICENSE_RX = re.compile(r"valid license was not found for feature '[^']*' and/or device '([A-Za-z0-9_]+)'"
+                        r"|ERROR:Security:\d+ - No '(x[a-z0-9]+)' feature version")
+
+
+def license_devices(text):
+    return {(a or b).lower() for a, b in LICENSE_RX.findall(text or "") if (a or b)}
+
+
+LICENSE_RC = 93            # a server job that failed only because the server has no license for its device
 
 
 def save_unlicensed(r, devices_):
