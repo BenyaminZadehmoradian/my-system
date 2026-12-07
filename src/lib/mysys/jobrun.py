@@ -389,7 +389,12 @@ class Runner:
                 from . import versions
                 seen = self.__dict__.setdefault("_ver_ok", set())
                 for pid, _, _ in self.procs():
-                    tag = (pid, queue.proc_start(pid))   # each process is checked once (its exe does not change)
+                    try:                                 # each process image is checked once (exec changes it)
+                        exe = os.readlink(f"/proc/{pid}/exe")
+                        cmdl = open(f"/proc/{pid}/cmdline", "rb").read(4096)
+                    except OSError:
+                        exe, cmdl = None, b""
+                    tag = (pid, queue.proc_start(pid), exe, cmdl)
                     if tag in seen:
                         continue
                     bad = versions.check_proc(pid, j["cwd"])

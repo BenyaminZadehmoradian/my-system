@@ -1138,6 +1138,18 @@ def full(name, r, j, jobs):
     return None
 
 
+def _hits(word, progs):
+    """`word` names one of `progs`: as program (run-sniper), without extension (mcpat.py) or as a folder on its
+    path ($HOME/sniper/tools/x.py)."""
+    w = word.rstrip("/")
+    if not w:
+        return False
+    base = os.path.basename(w)
+    if base in progs or os.path.splitext(base)[0] in progs:
+        return True
+    return "/" in w and any(part in progs for part in w.split("/")[:-1])
+
+
 def _uses(j, progs):
     """True when the job's tool or any word of its command is one of `progs` (by program name)."""
     import re as _re
@@ -1146,7 +1158,25 @@ def _uses(j, progs):
     if j.get("tool") in progs:
         return True
     words = _re.split(r"[\s;&|()<>'\"=]+", j.get("cmd") or "")
-    return any(os.path.basename(w) in progs for w in words if w)
+    if any(_hits(w, progs) for w in words if w):
+        return True
+    # the script the job runs (bash run.sh, ./go.sh, -source x.tcl) may call the program itself
+    try:
+        from . import queue as _q
+        files = _q.referenced_files(j.get("cmd") or "")
+    except Exception:
+        files = []
+    for f in files[:8]:
+        p = os.path.expanduser(f)
+        p = p if os.path.isabs(p) else os.path.join(j.get("cwd") or "", p)
+        try:
+            with open(p, errors="replace") as fh:
+                text = fh.read(262144)
+        except OSError:
+            continue
+        if any(_hits(w, progs) for w in _re.split(r"[\s;&|()<>'\"=:{}\[\],]+", text) if w):
+            return True
+    return False
 
 
 # AMD/Xilinx parts: xc7z020clg400-1, xczu9eg-…, xcvu9p, xck26, xcu25, xa7a100t, xq…; the letters after xc/xa/xq are a
@@ -1662,6 +1692,7 @@ def _probe_job(r, probe, name, cores=1, mem_gb=1, timeout_s=None):
     import tempfile
     d = Path(tempfile.mkdtemp(prefix="ms-remote-test-", dir=str(STATE) if STATE.exists() else None))
     j = queue.submit(probe, cwd=str(d), name=name, mem_gb=mem_gb, cores=cores, remote=r["name"], state="held",
+                     probe=True,
                      limit_memory=False, **({"timeout_s": timeout_s} if timeout_s else {}))
     queue.update(j["id"], state="running", started=time.time())
     old = os.getcwd()

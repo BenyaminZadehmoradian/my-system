@@ -460,6 +460,29 @@ def test_bug10_run_log_writes_are_whole_lines():
     assert all(json.loads(x) for x in lines) and json.loads(lines[-1])["ev"] == "end"
 
 
+def test_local_only_programs_never_go_to_the_server():
+    """missing_tools also looks into the script a job runs, and keeps an explicit --on SERVER job here."""
+    out, notes, tmp = py(r"""
+from mysys import remote
+open(os.path.join(os.environ["MY_SYSTEM"], "config/remotes.conf"), "w").write(
+    "[titan]\ntype = slurm\nssh = titan\naccount = me\nworkdir = jobs/msq/{account}\noffload = prefer\ntools = *\n"
+    "missing_tools = sniper run-sniper mcpat\n")
+d = os.path.join(W, "sn"); os.makedirs(d)
+open(os.path.join(d, "run.sh"), "w").write('#!/bin/bash\n"$SNIPER_ROOT/run-sniper" -n 4 -- ./a.out\n')
+open(os.path.join(d, "plain.sh"), "w").write('#!/bin/bash\nmake -j4\n')
+r = remote.get("titan")
+j = {"id": 1, "cmd": "bash run.sh", "cwd": d}
+assert "missing_tools" in (remote.why_not(j, r) or ""), remote.why_not(j, r)
+assert remote.why_not({"id": 2, "cmd": "bash plain.sh", "cwd": d}, r) is None
+k = queue.submit("bash run.sh", cwd=d, name="sn", remote="titan", **small)
+assert not k.get("remote") and k.get("remote_never") and "run-sniper" in k["start_note"], k
+m = queue.submit("python3 $HOME/sniper/tools/mcpat.py x", cwd=d, name="mc", remote="titan", **small)
+assert not m.get("remote") and "mcpat" in m["start_note"], m
+print("LOCAL-OK")
+""")
+    assert "LOCAL-OK" in out, out
+
+
 if __name__ == "__main__":
     fails = 0
     for n, f in list(globals().items()):

@@ -421,6 +421,20 @@ def submit(cmd, cwd=None, name=None, **opt):
         j["mem_gb"] = prof.get("peak_gb", 2.0)
     if j.get("cores") is None:
         j["cores"] = prof.get("cores") or 1.0
+    # a job that uses a program listed in the server's missing_tools (for example a simulator that must be the
+    # version on this machine) runs here even when it was sent to the server explicitly (--on NAME)
+    if j.get("remote") not in (None, "", "here", "local", "auto") and not j.get("probe"):
+        try:
+            from . import remote as _rm
+            r_ = _rm.get(j["remote"])
+            miss = set((r_.get("missing_tools") or "").split())
+            if miss and _rm._uses(dict(j, cmd=cmd, cwd=cwd, tool=tool), miss):
+                used = sorted(m for m in miss if _rm._uses(dict(j, cmd=cmd, cwd=cwd, tool=tool), {m}))
+                j.update(remote=None, remote_never=True,
+                         start_note=f"kept here: it uses {', '.join(used)}, which must run on this machine "
+                                    f"(missing_tools of {r_['name']})")
+        except Exception:
+            pass
     # never ask for more than the machine has (Nextflow resourceLimits)
     for_server = j.get("remote") not in (None, "", "here", "local", "auto")
     total = probes.meminfo().get("MemTotal", 0)

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.29.1 — 2026-12-07
+- Programs that must run on this machine (for example Sniper and McPAT: only the version installed here) never go
+  to a server once they are in the server's `missing_tools`: the check now also looks into the script a job runs
+  (`bash run.sh` that calls `$SNIPER_ROOT/run-sniper`), recognises `mcpat.py` and paths like `~/sniper/...`, and a
+  job sent with `--on titan` that uses one of them is kept here with the reason in `ms q show`.
+- Fix (1.29.0): a job whose script later starts a tool version the project may not use (XILINX_ALLOWED) is stopped
+  again; 1.29.0 checked each process only once, before an `exec` could change it.
+
 ## 1.29.0 — 2026-12-07
 Fixes from the security and reliability audit of 1.28.5 (52 items). The report's proofs are reproduced in
 `tests/test_v29.py` and must now be blocked, asked about or harmless.
