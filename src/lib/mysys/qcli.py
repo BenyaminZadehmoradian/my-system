@@ -370,6 +370,9 @@ def q_cmd(a):
                 if j.get(k) not in (None, "", [], {}):
                     print(f"{k:>10}: {j.get(k)}")
             print(f"{'times':>10}: created {_fmt_t(j['created'])} · started {_fmt_t(j.get('started'))} · ended {_fmt_t(j.get('ended'))}")
+            if j.get("submitted_by") == "ai":
+                print(f"{'added by':>10}: AI session {str(j.get('ai_session') or '')[:8]} · model {j.get('ai_model', 'not recorded')}"
+                      f" · effort {j.get('ai_effort', 'not recorded')}" + (f" · {j['ai_time']}" if j.get("ai_time") else ""))
             where = f" on {j.get('remote')} ({j.get('remote_node') or 'node'})" if e.get("remote") else ""
             if e.get("remote") and e["cores_used"] is None:
                 print(f"{'memory':>10}: reserved {e['mem_req_gb']} GB{where} · use measured there when the job ends")

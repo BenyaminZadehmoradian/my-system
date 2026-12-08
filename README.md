@@ -181,6 +181,10 @@ def results(cwd, tool):                           # any columns of results.csv
   4. job `outputs`/`temp` patterns must stay inside the job folder; anything outside is never deleted.
   A pattern check can still be fooled by a creative enough command, so keep reading the permission prompts.
   The only complete answer is an OS sandbox (a separate user, bubblewrap or Landlock) — not part of my-system.
+- Every file an AI session writes is recorded with its exact time, model and effort (`ms ai who FILE`,
+  `ms ai files`; `reports/ai_files/`, and `user.ai.*` attributes on the file). Files a shell command writes without
+  naming them are found by their change time in the command's folder, so a program of yours writing there at the
+  same moment can be counted too; the record says which way each file was found.
 - Phone messages (ntfy) carry short status text: job names, reasons and, for a failed job, its last output line —
   never whole files, and a blocked AI command is reported by its reason, not its text. The topic works like a
   password; `NTFY_SERVER` can point at a self-hosted ntfy server and `NTFY_TOKEN` adds an access token.

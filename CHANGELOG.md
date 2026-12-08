@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.30.0 — 2026-12-08
+- **Which AI wrote which file.** Every file an AI session (Claude Code) writes or changes is recorded with the exact
+  local time (milliseconds and time zone), the model that answered (from the session's own transcript) and the
+  effort level, plus the session, the tool, its size and SHA-256:
+  - files written with Write/Edit/MultiEdit/NotebookEdit,
+  - files a shell command names as output (`> f`, `cp`, `mv`, `tee`, `-o`, `tar -x`, ...) and files created or
+    changed in its folder while it ran (not inside the folder of a running queue job, which belongs to the job),
+  - queue jobs an AI session adds get the model and effort too (`ms q show` → "added by"), and files those jobs
+    write are traced back to them.
+  The record is kept in `reports/ai_files/YYYY-MM.jsonl` (AI sessions cannot change it) and on the file itself as
+  extended attributes `user.ai.*` (`getfattr -d FILE`; the guard blocks removing them).
+- `ms ai who FILE` — the history of one file: when, which model, which effort, created or changed, and whether
+  you or a program changed it after the AI did. `ms ai files [FOLDER] [--days N|--all] [--model M]` lists them.
+
 ## 1.29.1 — 2026-12-07
 - Programs that must run on this machine (for example Sniper and McPAT: only the version installed here) never go
   to a server once they are in the server's `missing_tools`: the check now also looks into the script a job runs

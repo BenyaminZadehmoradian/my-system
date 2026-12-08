@@ -580,6 +580,8 @@ def check_argv(c, prot, inner=False):
         if prog in ("loginctl",) and any(a in ("terminate-session", "terminate-user", "kill-session", "kill-user",
                                                "poweroff", "reboot") for a in argv[1:]):
             return "ending sessions is not allowed", None
+        if prog in ("setfattr", "attr") and any("user.ai" in a or a in ("-r", "-x", "--remove") for a in argv[1:]):
+            return "the record of which AI wrote a file (user.ai.*) may not be changed", None
         if prog == "crontab" and any(a in ("-r", "-e", "-") or not a.startswith("-") for a in argv[1:]):
             return "changing crontab is not allowed", None
         if prog == "chmod" and len(argv) > 1 and argv[1] in ("-R", "--recursive") and any(a in ("/", HOME) for a in argv):

@@ -137,7 +137,20 @@ def main(args):
               "ms ai log        how to write results into the run log (::ms lines)\n"
               "ms ai server     what to know about jobs that run on the server\n"
               "ms ai map        the system map (hardware, tools, projects, limits)\n"
-              "ms ai spec       the run log file format")
+              "ms ai spec       the run log file format\n"
+              "ms ai files [FOLDER] [--days N|--all] [--model M]   files AI sessions wrote: time, model, effort\n"
+              "ms ai who FILE   which AI session wrote or changed this file, when, with which model and effort")
+        return 0
+    if sub == "files":
+        from . import provenance
+        print(provenance.files_text(args[1:]))
+        return 0
+    if sub == "who":
+        from . import provenance
+        if len(args) < 2:
+            print("usage: ms ai who FILE [FILE ...]")
+            return 2
+        print("\n".join(provenance.who_text(f) for f in args[1:]))
         return 0
     if sub == "status":
         if "--hook" in args:                # SessionStart hook: never fail, never block the session
@@ -150,7 +163,7 @@ def main(args):
         return 0
     p = DOCS.get(sub)
     if not p:
-        print(f"ms ai: unknown page '{sub}' (status, rules, log, server, map, spec)")
+        print(f"ms ai: unknown page '{sub}' (status, rules, log, server, map, spec, files, who)")
         return 2
     try:
         print(p.read_text())

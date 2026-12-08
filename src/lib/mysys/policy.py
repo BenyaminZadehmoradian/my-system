@@ -51,6 +51,7 @@ def build():
     for secret in secret_rules():
         deny.append(f"Read({secret})")
     guard = str(config.MS / "ai" / "claude" / "hooks" / "guard.py")
+    prov = str(config.MS / "ai" / "claude" / "hooks" / "provenance.py")
     return {
         "permissions": {
             "defaultMode": "default",
@@ -71,10 +72,16 @@ def build():
             "deny": list(dict.fromkeys(deny)),
         },
         "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
-            {"type": "command", "command": f"/usr/bin/python3 -I {guard}", "timeout": 10}]}],
+            {"type": "command", "command": f"/usr/bin/python3 -I {guard}", "timeout": 10}]},
+                                 # which AI wrote which file: note the start of commands and file writes
+                                 {"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit", "hooks": [
+                                     {"type": "command", "command": f"/usr/bin/python3 -I {prov}", "timeout": 10}]}],
+                  "PostToolUse": [{"matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__my-system__.*", "hooks": [
+                      {"type": "command", "command": f"/usr/bin/python3 -I {prov}", "timeout": 15}]}],
                   # every new, resumed or compacted session starts with the live state and the run/log template
                   "SessionStart": [{"hooks": [
-                      {"type": "command", "command": f"{config.MS / 'bin' / 'ms'} ai status --hook", "timeout": 15}]}]},
+                      {"type": "command", "command": f"{config.MS / 'bin' / 'ms'} ai status --hook", "timeout": 15},
+                      {"type": "command", "command": f"/usr/bin/python3 -I {prov}", "timeout": 10}]}]},
     }
 
 
