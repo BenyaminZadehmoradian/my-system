@@ -2,7 +2,7 @@
 # AMD installer in batch mode with retries (see docs/remote-servers.md, section 3).
 # Run it on the server, in the background:  nohup bash install_retry.sh > /dev/null 2>&1 < /dev/null &
 # Edit the three paths first. Writes attempts.log and install_attempt<N>.log next to itself.
-DIR=/mnt/perflab/benyamin/installers                  # where the unpacked installer and this script are
+DIR=/mnt/shared/me/installers                  # where the unpacked installer and this script are
 UNPACKED=$DIR/unified_2025.2.1                         # bash FPGAs_*_Lin64.bin --keep --noexec --target ...
 CONFIG=$DIR/home/.Xilinx/install_config_local.txt      # Destination= on a local (case-sensitive) disk
 L=$DIR/install.log

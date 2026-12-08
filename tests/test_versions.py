@@ -95,17 +95,17 @@ print("VERSIONS-OK")
 
 def test_per_project_rules():
     tmp, ms, inst = setup()
-    proj = tmp / "Desktop" / "MCGEMMA"
+    proj = tmp / "Desktop" / "PROJ_A"
     (proj / "sub").mkdir(parents=True)
-    other = tmp / "Desktop" / "HLS_DSE"
+    other = tmp / "Desktop" / "PROJ_B"
     other.mkdir(parents=True)
     d = json.loads((ms / "state/detected.json").read_text())
     d["projects"] = [str(proj), str(other)]
     (ms / "state/detected.json").write_text(json.dumps(d))
     env = dict(os.environ, MY_SYSTEM=str(ms), MS_NO_CGROUP="1", HOME=str(tmp), WORK=str(tmp / "work"))
     m = [sys.executable, str(ms / "bin/ms")]
-    r = subprocess.run(m + ["tools", "allow", "mcgemma", "14.7"], env=env, capture_output=True, text=True)
-    assert r.returncode == 0 and "MCGEMMA: 2025.2 / 14.7" in r.stdout, r.stdout + r.stderr
+    r = subprocess.run(m + ["tools", "allow", "proj_a", "14.7"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and "PROJ_A: 2025.2 / 14.7" in r.stdout, r.stdout + r.stderr
     r = subprocess.run(m + ["tools", "allow", "nosuch", "14.7"], env=env, capture_output=True, text=True)
     assert r.returncode == 2 and "no project named" in r.stdout
     code = HARNESS + r'''
@@ -113,7 +113,7 @@ I = %r
 P, O = %r, %r
 from mysys import versions, aictx
 ise = I["ise_14.7"] + "/bin/vivado"
-assert versions.check_text(ise, os.path.join(P, "sub")) is None, "MCGEMMA (and its subfolders) may use ISE"
+assert versions.check_text(ise, os.path.join(P, "sub")) is None, "PROJ_A (and its subfolders) may use ISE"
 assert versions.check_text(ise, O) == "14.7", "other projects may not"
 assert versions.check_text(I["vivado_2025.2.1"] + "/bin/vivado", O) is None
 a = queue.submit(ise + " & sleep 1; kill %%1; echo ok", cwd=P, name="ise_ok", **small)
@@ -122,7 +122,7 @@ assert b["state"] == "failed" and "not allowed for this project" in b["reason"] 
 assert until(lambda: st(a["id"]) in queue.TERMINAL, 40)
 assert st(a["id"]) == "done", queue.load(a["id"])
 t = aictx.build()
-assert "MCGEMMA" in t and "2025.2 / 14.7" in t, t
+assert "PROJ_A" in t and "2025.2 / 14.7" in t, t
 print("PER-PROJECT-OK")
 ''' % (inst, str(proj), str(other))
     r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=300)
@@ -137,8 +137,8 @@ assert not g.check_bash("source " + {inst["ise_14.7"] + "/settings64.sh"!r}, [])
 g.CWD = {str(other)!r}
 assert g.check_bash("source " + {inst["ise_14.7"] + "/settings64.sh"!r}, [])
 assert not g.check_bash("ls -l " + {inst["ise_14.7"] + "/bin/vivado"!r}, []), "only listing is fine"
-assert g.check_bash(\'"ms" tools allow HLS_DSE 14.7\', []) and g.check_bash("python3 -m mysys.versions allow X 14.7", [])
-for c in ("ms tools allow HLS_DSE 14.7", "ms tools default '*'", "ms tools reset MCGEMMA"):
+assert g.check_bash(\'"ms" tools allow PROJ_B 14.7\', []) and g.check_bash("python3 -m mysys.versions allow X 14.7", [])
+for c in ("ms tools allow PROJ_B 14.7", "ms tools default '*'", "ms tools reset PROJ_A"):
     assert g.check_bash(c, []), c
 assert not g.check_bash("ms tools", [])
 print("ok")

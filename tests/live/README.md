@@ -9,7 +9,7 @@ Needs nothing from my-system (works before installing 1.18):
 
 ```bash
 bash tests/live/titan_diagnose.sh titan
-# other values: ACCOUNT=benyamin VER=2025.2.1 PART=xc7z020clg400-1 HEAD=bacchus SHARE=/mnt/perflab
+# other values: ACCOUNT=me VER=2025.2.1 PART=xc7z020clg400-1 HEAD=headnode SHARE=/mnt/shared
 ```
 
 One job (4 CPUs, at most 2 h) on a node checks: the share and its mount options, the link

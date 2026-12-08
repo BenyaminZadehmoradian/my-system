@@ -6,7 +6,7 @@
                               that caps short turbo bursts and the top frequency; MAX_TEMP_C for queue jobs
   ms thermal off              remove what setup installed and give the CPU its full speed back (sudo)
 
-Three layers, as found on an i7-10700 (Dell Precision 3440, Nov 2026):
+Three layers, as found on an i7-10700 (a Dell desktop, Nov 2026):
   * thermald (passive trip point, RAPL): holds the package at about LIMIT-8 °C under full load;
   * cpu-cool.service: PL2 (short turbo bursts) 80 W — the first seconds of a heavy load jumped 10 °C before
     thermald could react — and max_perf_pct 85 %, because a few cores at full turbo voltage run hotter than

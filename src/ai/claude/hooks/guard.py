@@ -251,7 +251,7 @@ def check_remote(c):
         cand = []
         for k, a in enumerate(w[1:], 1):
             cand.append(a)
-            if a.startswith("-o") and "=" in a:           # -oProxyJump=titan, -o HostName=bacchus
+            if a.startswith("-o") and "=" in a:           # -oProxyJump=titan, -o HostName=headnode
                 cand.append(a.split("=", 1)[1])
             if a in ("-J", "-o") and k + 1 < len(w):
                 cand.append(w[k + 1].split("=", 1)[-1])

@@ -73,7 +73,7 @@ sys.path.insert(0, os.path.join(os.environ["MY_SYSTEM"], "lib")); sys.path.inser
 from mysys import watcher, config
 H = str(config.HOME)
 proj = H + "/Critical_path_Lifetime"
-assert watcher.batch_key(proj) == proj                          # not "benyamin/"
+assert watcher.batch_key(proj) == proj                          # not "me/"
 assert watcher.batch_key(proj + "/runs/sweep/sim_1") == proj + "/runs/sweep"
 drv = [{"cwd": proj}]
 assert watcher.batch_busy(proj + "/runs/sweep", drv)            # the driver program still runs above the batch
@@ -116,7 +116,7 @@ def test_one_quiet_summary_for_a_sweep():
 import os, sys, time
 sys.path.insert(0, os.path.join(os.environ["MY_SYSTEM"], "lib")); sys.path.insert(0, os.path.join(os.environ["MY_SYSTEM"], "plugins"))
 from mysys import watcher, config
-d = str(config.HOME) + "/eFPGA/work/gemm/dse/extra_int32_guided"
+d = str(config.HOME) + "/proj/work/gemm/dse/extra_int32_guided"
 assert watcher.batch_key(d + "/V1009/prj/sol/sim/verilog") == d
 assert watcher.batch_key(d + "/V1010/prj/sol/sim") == d
 class Plug:

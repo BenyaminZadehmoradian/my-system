@@ -238,7 +238,7 @@ def test_path_map_with_tilde_on_the_left():
     out, *_ = run(r"""
 os.makedirs(os.path.join(W, "t"), exist_ok=True)
 open(os.path.join(W, "t", "run.sh"), "w").write("~/.local/bin/vitis_hls -f a.tcl\n")
-a = queue.submit("grep -c 'bzm/bin/vitis_hls -f' run.sh > n.txt; grep -c '[.]local/bin' run.sh > m.txt; true",
+a = queue.submit("grep -c 'acct/bin/vitis_hls -f' run.sh > n.txt; grep -c '[.]local/bin' run.sh > m.txt; true",
                  cwd=os.path.join(W, "t"), name="tilde", remote="titan", **small)
 assert until(lambda: st(a["id"]) in queue.TERMINAL, 60)
 log = open(queue.LOGS / f"{a['id']}.log").read()
@@ -247,7 +247,7 @@ assert open(os.path.join(W, "t", "n.txt")).read().strip() == "1", log
 assert open(os.path.join(W, "t", "m.txt")).read().strip() == "0", log
 assert open(os.path.join(W, "t", "run.sh")).read() == "~/.local/bin/vitis_hls -f a.tcl\n", "your file is unchanged"
 print("ok")
-""", extra="path_map = ~/.local/bin/vitis_hls => ~/bzm/bin/vitis_hls\n")
+""", extra="path_map = ~/.local/bin/vitis_hls => ~/acct/bin/vitis_hls\n")
     assert "ok" in out
 
 

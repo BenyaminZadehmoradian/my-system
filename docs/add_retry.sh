@@ -3,10 +3,10 @@
 # A bad download ends the AMD batch installer; good files are kept, bad ones are removed and it runs again.
 # Run it on the server, in the background:  nohup bash add_retry.sh > /dev/null 2>&1 < /dev/null &
 # Edit the paths first. Writes add_attempts.log and add_attempt<N>.log next to add.log.
-DIR=/mnt/perflab/benyamin/installers                              # installer folder (token in $DIR/home)
-X=/home/slurmslave/benyamin/xilinx/.xinstall/2025.2.1               # xsetup of the installation itself
+DIR=/mnt/shared/me/installers                              # installer folder (token in $DIR/home)
+X=/home/clusteruser/me/xilinx/.xinstall/2025.2.1               # xsetup of the installation itself
 CONFIG=$DIR/home/.Xilinx/install_config_add.txt                    # the families to add set to :1
-PAY=/home/slurmslave/benyamin/xilinx/Downloads/Vitis_2025.2.1/payload
+PAY=/home/clusteruser/me/xilinx/Downloads/Vitis_2025.2.1/payload
 L=$DIR/add.log
 cd "$X" || exit 1
 for i in 1 2 3 4 5 6 7 8; do

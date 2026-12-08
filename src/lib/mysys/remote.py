@@ -1,4 +1,4 @@
-"""Run queue jobs on a remote Slurm cluster (e.g. Titan at UGent CSL) — by request or automatically when this
+"""Run queue jobs on a remote Slurm cluster (e.g. Titan, a university Slurm cluster) — by request or automatically when this
 machine is busy or too small for the job.
 
 config/remotes.conf (INI, one section per server):
@@ -6,13 +6,13 @@ config/remotes.conf (INI, one section per server):
   [titan]
   type = slurm                 # slurm (sbatch on a head node)
   ssh = titan                  # Host from ~/.ssh/config (key login, no password prompts)
-  head = bacchus               # how the compute nodes reach the head node (scp head:...), if no shared disk
-  account = YOUR_UGENT_LOGIN   # sbatch --account (jobs are accounted to you)
+  head = headnode               # how the compute nodes reach the head node (scp head:...), if no shared disk
+  account = YOUR_LOGIN   # sbatch --account (jobs are accounted to you)
   partition = batch
   qos = batch_qos
   workdir = jobs/msq/{account} # on the head node, relative to its home; one folder per job inside
   container =                  # docker image on the nodes to run jobs in (empty = run directly on the node)
-  docker_args = -v /mnt/perflab:/mnt/perflab:ro
+  docker_args = -v /mnt/shared:/mnt/shared:ro
   default_time = 24:00:00
   max_jobs = 8                 # at most this many of your jobs there at once
   max_cores =                  # at most this many reserved cores (--cores) of your jobs there at once; empty = no
@@ -127,18 +127,18 @@ def _own_job_dir(r, d):
 
 
 TEMPLATE = """# Remote servers for the my-system queue (ms remote help). Edit: ms unlock -> edit -> ms lock
-# Example for Titan (UGent CSL PerfLab, Slurm). Remove the leading '#' and fill in your login.
+# Example for Titan (a university lab, Slurm). Remove the leading '#' and fill in your login.
 #
 #[titan]
 #type = slurm
 #ssh = titan
-#head = bacchus
-#account = YOUR_UGENT_LOGIN
+#head = headnode
+#account = YOUR_LOGIN
 #partition = batch
 #qos = batch_qos
 #workdir = jobs/msq/{account}
 #container =
-#docker_args = -v /mnt/perflab:/mnt/perflab:ro
+#docker_args = -v /mnt/shared:/mnt/shared:ro
 #default_time = 24:00:00
 #max_jobs = 8
 #max_cores = 48              # cap on the reserved cores of your jobs there (with it, max_jobs can be higher)
@@ -1484,7 +1484,7 @@ def check(name, test_job=False, out=print):
     has = cfg.exists() and any(l.split()[:2] == ["Host", r["ssh"]] or (l.strip().lower().startswith("host ") and r["ssh"] in l.split()[1:])
                               for l in cfg.read_text(errors="replace").splitlines())
     step(has, f"~/.ssh/config has 'Host {r['ssh']}'", "", "add the Host block (see ms remote help)")
-    step(bool(r["account"]) and r["account"] != "YOUR_UGENT_LOGIN", "account set", r["account"] or "empty",
+    step(bool(r["account"]) and r["account"] != "YOUR_LOGIN", "account set", r["account"] or "empty",
          "set account = <your login> in config/remotes.conf")
     rc, o, e = ssh(r, "echo ok; hostname; command -v sbatch squeue sacct scancel | wc -l", 30)
     err = (e or "").strip()
@@ -1497,7 +1497,7 @@ def check(name, test_job=False, out=print):
     elif "Permission denied" in err:
         fix = "the server does not accept your key yet — ask the admins to install your .pub key (or check IdentityFile)"
     elif "Could not resolve" in err or "timed out" in err or "Connection refused" in err or "No route" in err:
-        fix = "the server cannot be reached — outside the university, turn on the UGent VPN"
+        fix = "the server cannot be reached — outside the university, turn on the university VPN"
     else:
         fix = "ssh-add your key or check the key in ~/.ssh/config; first login once by hand: ssh " + r["ssh"]
     if not step(rc == 0 and o.startswith("ok"), f"ssh {r['ssh']} works without a password",
@@ -1716,7 +1716,7 @@ def _test_job(r, out):
     probe = ("echo host=$(hostname); echo cpus=$(nproc); free -g | awk '/Mem:/{print \"mem_gb=\"$2}'; "
              "for t in vivado vitis_hls vitis-run v++ xsim xelab docker apptainer singularity python3; do "
              "p=$(command -v $t 2>/dev/null); echo tool_$t=${p:-none}; done; "
-             "ls -d /mnt/perflab/* 2>/dev/null | head -20 | sed 's/^/perflab=/'; "
+             "ls -d /mnt/shared/* 2>/dev/null | head -20 | sed 's/^/shared=/'; "
              "docker image ls --format 'image={{.Repository}}:{{.Tag}}' 2>/dev/null | head -30; echo probe=done > probe.txt")
     rc, log, d = _probe_job(r, probe, "remote_probe")
     facts = [l for l in log.splitlines() if "=" in l and not l.startswith("[")]
@@ -2114,8 +2114,8 @@ It never deletes outside these, never builds or removes docker images, and sends
 
 ~/.ssh/config needs a block like:
   Host titan
-      Hostname bacchus.ugent.be
-      User slurmslave
+      Hostname login.cluster.example.org
+      User clusteruser
       IdentityFile ~/.ssh/titan_ed25519
       IdentitiesOnly yes
 """

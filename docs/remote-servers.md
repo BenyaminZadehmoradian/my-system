@@ -1,6 +1,6 @@
 # Remote servers (Titan) and installing AMD tools there
 
-What we learned connecting this machine to **Titan** (UGent CSL PerfLab, Slurm) and installing Vivado/Vitis
+What we learned connecting this machine to **Titan** (a university lab, Slurm) and installing Vivado/Vitis
 2025.2.1 on it, written down so the next server or the next tool version takes an hour instead of a day.
 Everything here was observed on Titan in November 2026.
 
@@ -8,23 +8,23 @@ Everything here was observed on Titan in November 2026.
 
 | Fact | Consequence |
 |---|---|
-| You log in to the head node `bacchus.ugent.be` as the **shared** account `slurmslave`. Many people use it. | Never write outside your own folders; never `rm` something you did not create (check creation times with `ls -la --time-style=full-iso`). |
-| Your Slurm account (`sacctmgr show assoc user=slurmslave`) is your own login, e.g. `benyamin`. | `remotes.conf: account = benyamin`. `scancel` only with `--account=benyamin`. |
+| You log in to the head node `login.cluster.example.org` as the **shared** account `clusteruser`. Many people use it. | Never write outside your own folders; never `rm` something you did not create (check creation times with `ls -la --time-style=full-iso`). |
+| Your Slurm account (`sacctmgr show assoc user=clusteruser`) is your own login, e.g. `me`. | `remotes.conf: account = me`. `scancel` only with `--account=me`. |
 | 16 nodes × 72 CPUs; nodes report no RAM to Slurm. | `--mem` is refused: `slurm_mem = auto` leaves it out. |
-| **Each node has its own local `/home/slurmslave`** (titan02: `/dev/sda6`, 885 GB), different from bacchus' home (11 TB LVM). | A program installed in bacchus' home is invisible to jobs. |
-| The only folder all nodes and bacchus share is **`/mnt/perflab`** = the UGent SMB share `//files.ugent.be/.../ea06csl/perflab`. On this machine the same share is `/mnt/ea06csl/perflab`. | Shared tools go there, in your own folder: `/mnt/perflab/benyamin/`. |
+| **Each node has its own local `/home/clusteruser`** (titan02: `/dev/sda6`, 885 GB), different from the head node's home (11 TB LVM). | A program installed in the head node's home is invisible to jobs. |
+| The only folder all nodes and headnode share is **`/mnt/shared`** = the lab's SMB share `//files.example.org/.../labshare/shared`. On this machine the same share is `/mnt/labshare/shared`. | Shared tools go there, in your own folder: `/mnt/shared/me/`. |
 | The SMB share is **case-insensitive** (`CaseTest` and `casetest` are one file) but supports symlinks and long paths. | AMD installers fail on it (see 3). Install elsewhere, then copy. |
-| bacchus has internet (`curl -sI https://www.xilinx.com` answers). | The 350 MB web installer can download only what is needed. |
+| headnode has internet (`curl -sI https://www.xilinx.com` answers). | The 350 MB web installer can download only what is needed. |
 | Nodes run Ubuntu 24.04 (glibc 2.39). | Vivado/Vitis 2025.2 support it. `installLibs.sh` needs root: ask the admin if a library is missing. |
 
 ## 2. Connecting (one time)
 
-1. Key: `ssh-keygen -t ed25519 -f ~/.ssh/titan_ed25519 -C "benyamin titan"`; send the **.pub** file to the admin.
+1. Key: `ssh-keygen -t ed25519 -f ~/.ssh/titan_ed25519 -C "me titan"`; send the **.pub** file to the admin.
 2. `~/.ssh/config`:
    ```
    Host titan
-     HostName bacchus.ugent.be
-     User slurmslave
+     HostName login.cluster.example.org
+     User clusteruser
      IdentityFile ~/.ssh/titan_ed25519
      IdentitiesOnly yes
    ```
@@ -42,7 +42,7 @@ case-insensitive. `xz -t` on the payload files proves nothing (AMD's `.xz` files
 
 Also learned:
 - The installer is Java and ignores `HOME=`: it writes `~/.Xilinx` (token, install_config) into the shared
-  account's home. Use `_JAVA_OPTIONS=-Duser.home=/mnt/perflab/benyamin/installers/home` on **every** `xsetup` call.
+  account's home. Use `_JAVA_OPTIONS=-Duser.home=/mnt/shared/me/installers/home` on **every** `xsetup` call.
   Even then it creates `~/.Xilinx/xinstall` logs in the real home — clean up afterwards.
 - In batch mode a download with a bad checksum ends the whole install ("user did not want to retry"). Downloaded
   files are checksum-verified, so re-running continues; the script below retries.
@@ -56,40 +56,40 @@ Also learned:
 
 ```
 # 0. download the Linux web installer (AMD account) to ~/Downloads, then:
-mkdir -p /mnt/ea06csl/perflab/benyamin/installers
-cp ~/Downloads/FPGAs_AdaptiveSoCs_Unified_SDI_2025.2.1_0320_0604_Lin64.bin /mnt/ea06csl/perflab/benyamin/installers/
+mkdir -p /mnt/labshare/shared/me/installers
+cp ~/Downloads/FPGAs_AdaptiveSoCs_Unified_SDI_2025.2.1_0320_0604_Lin64.bin /mnt/labshare/shared/me/installers/
 
-# 1. unpack on bacchus
-ssh titan "cd /mnt/perflab/benyamin/installers && bash FPGAs_*_Lin64.bin --keep --noexec --target unified_2025.2.1"
+# 1. unpack on headnode
+ssh titan "cd /mnt/shared/me/installers && bash FPGAs_*_Lin64.bin --keep --noexec --target unified_2025.2.1"
 
 # 2. login token (type email and password at the prompt; the token is valid 7 days)
-ssh -t titan "mkdir -p /mnt/perflab/benyamin/installers/home && cd /mnt/perflab/benyamin/installers/unified_2025.2.1 && \
-  _JAVA_OPTIONS=-Duser.home=/mnt/perflab/benyamin/installers/home ./xsetup -b AuthTokenGen"
+ssh -t titan "mkdir -p /mnt/shared/me/installers/home && cd /mnt/shared/me/installers/unified_2025.2.1 && \
+  _JAVA_OPTIONS=-Duser.home=/mnt/shared/me/installers/home ./xsetup -b AuthTokenGen"
 
 # 3. config: choose 1 (Vitis); then edit it
-ssh -t titan "cd /mnt/perflab/benyamin/installers/unified_2025.2.1 && \
-  _JAVA_OPTIONS=-Duser.home=/mnt/perflab/benyamin/installers/home ./xsetup -b ConfigGen"
+ssh -t titan "cd /mnt/shared/me/installers/unified_2025.2.1 && \
+  _JAVA_OPTIONS=-Duser.home=/mnt/shared/me/installers/home ./xsetup -b ConfigGen"
 #    In .../installers/home/.Xilinx/install_config.txt set:
-#      Destination=/home/slurmslave/benyamin/xilinx          (bacchus' local disk, your own folder)
+#      Destination=/home/clusteruser/me/xilinx          (the head node's local disk, your own folder)
 #      only the devices you need :1 (Zynq-7000 All Programmable SoC:1), DocNav:0
 #      CreateProgramGroupShortcuts=0 CreateDesktopShortcuts=0 CreateFileAssociation=0
 
 # 4. install with retries (in the background; survives a closed ssh)
 #    script: docs/install_retry.sh (copy it to .../installers/ first)
-ssh titan "nohup bash /mnt/perflab/benyamin/installers/install_retry.sh > /dev/null 2>&1 < /dev/null & echo started"
-ssh titan "cat /mnt/perflab/benyamin/installers/attempts.log; tail -c 300 /mnt/perflab/benyamin/installers/install.log"
+ssh titan "nohup bash /mnt/shared/me/installers/install_retry.sh > /dev/null 2>&1 < /dev/null & echo started"
+ssh titan "cat /mnt/shared/me/installers/attempts.log; tail -c 300 /mnt/shared/me/installers/install.log"
 
-# 5. check on bacchus
-ssh titan "source /home/slurmslave/benyamin/xilinx/2025.2.1/Vivado/settings64.sh && vivado -version | head -2"
+# 5. check on headnode
+ssh titan "source /home/clusteruser/me/xilinx/2025.2.1/Vivado/settings64.sh && vivado -version | head -2"
 
 # 6. copy to the share (a few dozen case-only duplicates in gnu/ fail; HLS/Vivado do not use them).
 #    -p keeps the execute bits: without it (rsync -rlt) the programs may not be executable on the share
-ssh titan "nohup rsync -rltp /home/slurmslave/benyamin/xilinx/2025.2.1 /mnt/perflab/benyamin/xilinx/ \
-  > /mnt/perflab/benyamin/installers/rsync.log 2>&1 < /dev/null & echo started"
+ssh titan "nohup rsync -rltp /home/clusteruser/me/xilinx/2025.2.1 /mnt/shared/me/xilinx/ \
+  > /mnt/shared/me/installers/rsync.log 2>&1 < /dev/null & echo started"
 
 # 7. clean up: the login token, the stray ~/.Xilinx (check it is yours and from today first)
-ssh titan "rm -f /mnt/perflab/benyamin/installers/home/.Xilinx/wi_authentication_key"
-ssh titan "ls -la --time-style=full-iso /home/slurmslave/.Xilinx"   # then remove it only if all of it is from today
+ssh titan "rm -f /mnt/shared/me/installers/home/.Xilinx/wi_authentication_key"
+ssh titan "ls -la --time-style=full-iso /home/clusteruser/.Xilinx"   # then remove it only if all of it is from today
 ```
 
 Mind `A && B && C &` in a shell: the `&` puts the **whole chain** in the background (a slow `rm -rf` on the
@@ -121,11 +121,11 @@ Vitis 2025 has no `vitis_hls` command. `docs/vitis_hls_wrapper.sh` turns `vitis_
 `~/.local/bin/vitis_hls`) run on Titan unchanged:
 
 ```
-ssh titan 'mkdir -p /mnt/perflab/benyamin/bin && cat > /mnt/perflab/benyamin/bin/vitis_hls && chmod 755 /mnt/perflab/benyamin/bin/vitis_hls' < docs/vitis_hls_wrapper.sh
+ssh titan 'mkdir -p /mnt/shared/me/bin && cat > /mnt/shared/me/bin/vitis_hls && chmod 755 /mnt/shared/me/bin/vitis_hls' < docs/vitis_hls_wrapper.sh
 # remotes.conf (ms unlock; edit; ms lock):
-links = ~/benyamin/xilinx -> /mnt/perflab/benyamin/xilinx, ~/benyamin/bin -> /mnt/perflab/benyamin/bin
-path_map = /mnt/data/Apps/2025.2.1 => ~/benyamin/xilinx/2025.2.1, ~/.local/bin/vitis_hls => ~/benyamin/bin/vitis_hls, /home/benyamin/.local/bin/vitis_hls => ~/benyamin/bin/vitis_hls
-setup = source ~/benyamin/xilinx/2025.2.1/Vivado/settings64.sh; export PATH=$HOME/benyamin/bin:$PATH
+links = ~/me/xilinx -> /mnt/shared/me/xilinx, ~/me/bin -> /mnt/shared/me/bin
+path_map = /mnt/data/Apps/2025.2.1 => ~/me/xilinx/2025.2.1, ~/.local/bin/vitis_hls => ~/me/bin/vitis_hls, /home/me/.local/bin/vitis_hls => ~/me/bin/vitis_hls
+setup = source ~/me/xilinx/2025.2.1/Vivado/settings64.sh; export PATH=$HOME/me/bin:$PATH
 missing_tools = vivado_hls xsc
 ```
 
@@ -140,9 +140,9 @@ run `ms remote tools titan` so the queue learns the new list.
 ### Making the nodes find it (remotes.conf)
 
 ```
-links = ~/benyamin/xilinx -> /mnt/perflab/benyamin/xilinx
-path_map = /mnt/data/Apps/2025.2.1 => ~/benyamin/xilinx/2025.2.1
-setup = source ~/benyamin/xilinx/2025.2.1/Vivado/settings64.sh
+links = ~/me/xilinx -> /mnt/shared/me/xilinx
+path_map = /mnt/data/Apps/2025.2.1 => ~/me/xilinx/2025.2.1
+setup = source ~/me/xilinx/2025.2.1/Vivado/settings64.sh
 missing_tools = vitis_hls vivado_hls xsc
 ```
 - `setup`: in 2025.2.1 Vivado's settings64.sh also sets up Vitis (vitis-run, v++); verified on titan02
@@ -150,9 +150,9 @@ missing_tools = vitis_hls vivado_hls xsc
   `ms remote tools` says vitis-run is not on PATH, source Vitis/settings64.sh instead.
 - 2025.2.1 has no `vitis_hls` command: use `vitis-run --mode hls --tcl script.tcl`, or keep vitis_hls in
   missing_tools so such jobs stay here.
-- `links`: before each job, on the node, `~/benyamin/xilinx` becomes a link to the share (only inside your own
+- `links`: before each job, on the node, `~/me/xilinx` becomes a link to the share (only inside your own
   folder; nothing existing is replaced). The tools then live at exactly the path they were installed to, so no
-  path inside the installation needs changing. On bacchus the real installation is at that path anyway.
+  path inside the installation needs changing. On headnode the real installation is at that path anyway.
 - `path_map`: scripts that use this machine's Vivado path keep working there (rewritten on the node only).
 - Remove `vivado vitis vitis_hls ...` from `missing_tools` only after `ms remote tools titan` says they work on a
   node (it prints the new `missing_tools` line).
@@ -194,39 +194,39 @@ It sends a job that starts Vivado/Vitis on a node exactly like a real job (setup
 | It says | Cause and fix |
 |---|---|
 | `XILINX_VIVADO and XILINX_VITIS are empty` | `setup` is empty or sources a file that does not exist on the node; check the `link` line it prints. |
-| `link …: a real folder/file is there` | Something already sits at `~/benyamin/xilinx` on that node, so the link to the share was not made. Remove it there if it is yours. |
-| `link … TARGET NOT FOUND` | `/mnt/perflab` is not mounted on that node, or the copy to the share is incomplete. |
+| `link …: a real folder/file is there` | Something already sits at `~/me/xilinx` on that node, so the link to the share was not made. Remove it there if it is yours. |
+| `link … TARGET NOT FOUND` | `/mnt/shared` is not mounted on that node, or the copy to the share is incomplete. |
 | `… is executable — NO` | The copy lost the execute bits: copy again with `rsync -rltp`. |
-| `missing: libXYZ.so` | A library is missing on the nodes: ask the admins, or put the `.so` in `~/benyamin/lib` (on the share) and add `export LD_LIBRARY_PATH=…` to `setup`. |
+| `missing: libXYZ.so` | A library is missing on the nodes: ask the admins, or put the `.so` in `~/me/lib` (on the share) and add `export LD_LIBRARY_PATH=…` to `setup`. |
 | `HLS (vitis-run / v++) is on PATH — NO` | The settings file sourced does not set up Vitis: use `Vitis/settings64.sh`. |
 | `no 'vitis_hls' command there` | Newer Vitis has `vitis-run --mode hls` / `v++ -c --mode hls` instead; change those jobs or keep `vitis_hls` in `missing_tools`. |
 | `no libc6-dev` | HLS C simulation cannot link on the nodes; csynth works. |
 | `device families installed there` | Only these parts can be used there (the install chose Zynq-7000 only); other parts fail with "part not found". |
 
 A job that stops before writing its log (exit 90/91/92) is now reported with the reason; exit 92 almost always
-means the node cannot `scp` from bacchus (each node has its own `~/.ssh`). The locale sent along by ssh is replaced
+means the node cannot `scp` from headnode (each node has its own `~/.ssh`). The locale sent along by ssh is replaced
 by `C.UTF-8` on the node when it does not exist there (Vivado aborts on an unknown locale).
 
 ## 4. How a job runs there (my-system)
 
-1. The job folder (minus `exclude`) is packed and copied to `~/jobs/msq/benyamin/<id>-<attempt>` on bacchus;
+1. The job folder (minus `exclude`) is packed and copied to `~/jobs/msq/me/<id>-<attempt>` on headnode;
    `sbatch` starts the job script on a node.
-2. On the node: links are made, files are fetched (scp from bacchus; nodes do not share bacchus' home), paths
+2. On the node: links are made, files are fetched (scp from headnode; nodes do not share the head node's home), paths
    are rewritten (job folder, `path_map`; time stamps kept), `setup` runs, then the command.
 3. The log is copied back every minute (`ms q log ID`); at the end only files the job wrote come back, with
-   server paths translated back to local ones. The job folder on bacchus is removed after success.
+   server paths translated back to local ones. The job folder on headnode is removed after success.
    What comes back can be limited:
    - `--outputs GLOB` on the job (flows: `outputs:`): only matching new/changed files come back.
    - `results_exclude = *.dcp scratch` in remotes.conf: never bring these back (names, globs or folders).
    - `max_download_gb = 20` (default): if the job wrote more, files over 100 MB stay on the server
-     (`kept/` or `kept.tar` in the job folder on bacchus; the log says which); the folder is then not removed
+     (`kept/` or `kept.tar` in the job folder on headnode; the log says which); the folder is then not removed
      and `ms remote clean NAME` removes it after 7 days. The download is streamed to disk, not held in memory.
 4. A job sent automatically that fails there runs once more here. Jobs that use files that exist only here
    (absolute paths outside the job folder and not in `path_map`) are not sent: `ms q explain ID` says which.
 
 ## 5. Safety rules that stay in force
-- Only your own folders: `jobs/msq/benyamin/...`, `/mnt/perflab/benyamin/...`, `~/benyamin/...` on nodes.
-- Only your own jobs: `scancel --account=benyamin ID`, `ms remote clean` removes only my-system's job folders.
+- Only your own folders: `jobs/msq/me/...`, `/mnt/shared/me/...`, `~/me/...` on nodes.
+- Only your own jobs: `scancel --account=me ID`, `ms remote clean` removes only my-system's job folders.
 - AI assistants cannot ssh/scp/sbatch to the server (guard); they submit through the queue.
 - Nothing secret travels: `--secret` jobs are never sent.
 
@@ -235,11 +235,11 @@ by `C.UTF-8` on the node when it does not exist there (Vivado aborts on an unkno
 
 ISE is not installed on most clusters. Copy your installation into your own folder there, then let my-system test it:
 
-1. `rsync -a --partial /opt/Xilinx/14.7/ titan:benyamin/xilinx/14.7/` (about 21 GB).
+1. `rsync -a --partial /opt/Xilinx/14.7/ titan:me/xilinx/14.7/` (about 21 GB).
 2. ISE's `settings64.sh` files contain the path they were installed to; point them to the copy (on the server,
    only in your copy).
 3. A license with `HOSTID=ANY` works on every node. Put it in your folder and name it in your copy's
    `ISE_DS/settings64.sh` (`export XILINXD_LICENSE_FILE=…`), not in the shared `~/.Xilinx`.
-4. Add `/opt/Xilinx/14.7 => ~/benyamin/xilinx/14.7` to `path_map` in remotes.conf (`ms unlock` … `ms lock`).
+4. Add `/opt/Xilinx/14.7 => ~/me/xilinx/14.7` to `path_map` in remotes.conf (`ms unlock` … `ms lock`).
 5. `ms remote tools titan`: it must report "ISE synthesises a test design". From then on, jobs of projects that
    may only use ISE are sent there too.

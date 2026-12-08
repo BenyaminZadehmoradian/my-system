@@ -152,7 +152,7 @@ Fixes from the security and reliability audit of 1.28.5 (52 items). The report's
 - A failed job's reason no longer quotes a success line ("exit code 1 — PASS: all inputs unpacked … and verified").
 
 ## 1.26.3 — 2026-11-22
-Found by a Claude session working on MCGEMMA:
+Found by a Claude session working on PROJ_A:
 - The guard blocked `python3 hardware/repro/evidence.py pre …/optbuild.sh` as "optbuild.sh starts Vivado/ISE": a
   script named anywhere among the first arguments counted as run. Only the script that is run counts now: the
   program itself, or the first argument of an interpreter (`bash x.sh`, `python3 x.py`); later arguments are data.
@@ -162,11 +162,11 @@ Found by a Claude session working on MCGEMMA:
 
 ## 1.26.2 — 2026-11-20
 - An application note number (XAPP1247) in a project's files was taken for an FPGA part "not installed on the
-  server", so protocol-lab's IP jobs stayed here and waited for CPU. Parts are now recognised by their family
+  server", so proj-c's IP jobs stayed here and waited for CPU. Parts are now recognised by their family
   letters (xc7…, xczu…, xcku…, xcvu…, xck26, xcu25, xa…, xq…).
 
 ## 1.26.1 — 2026-11-19
-Found by a Claude session working on protocol-lab:
+Found by a Claude session working on proj-c:
 - `ms q` said "scheduler: stopped" inside a Claude Code session while the scheduler ran: the session's shell cannot
   see other processes, and the check looked at the process id. The heartbeat now decides. (The session then asked
   you to run `ms resume`, which was not needed.)
@@ -508,7 +508,7 @@ Fixes from an independent review of 1.12-1.16:
 ## 1.15.1 — 2026-11-03
 - remotes.conf `links = ~/ACCOUNT/NAME -> /target`: a link made on each node before a job (only inside your
   home and with your account name in the path; an existing file or link is never replaced). Used for Titan, where
-  each node has its own home: ~/benyamin/xilinx -> /mnt/perflab/benyamin/xilinx.
+  each node has its own home: ~/me/xilinx -> /mnt/shared/me/xilinx.
 - remotes.conf `setup =`: shell lines run before every job command on the server (e.g. source settings64.sh).
 
 ## 1.15.0 — 2026-11-03
@@ -522,7 +522,7 @@ Fixes from an independent review of 1.12-1.16:
 
 ## 1.14.0 — 2026-11-03
 - Tool versions per project: state/tool_access.json holds a default list and per-project lists of allowed
-  AMD/Xilinx versions (e.g. default 2025.2, ~/Desktop/MCGEMMA 2025.2 + ISE 14.7). A project's rule covers its
+  AMD/Xilinx versions (e.g. default 2025.2, ~/Desktop/PROJ_A 2025.2 + ISE 14.7). A project's rule covers its
   subfolders. Before the file exists, XILINX_ALLOWED is the default.
 - New GUI page Protection > Tool access: one row per project, one tick box per installed version, "Follow default",
   "Undo changes", "Save"; projects with their own rule are listed first.
@@ -587,7 +587,7 @@ Shared server safety (one Unix account for everyone on Titan)
 ## 1.11.1 — 2026-11-02
 
 - `ms remote check`: clear fixes for an unknown server key (accept it once), a changed server key (stop), a key the
-  server does not accept yet, and an unreachable server (UGent VPN).
+  server does not accept yet, and an unreachable server (university VPN).
 
 ## 1.11.0 — 2026-11-01
 
@@ -611,10 +611,10 @@ Shared server safety (one Unix account for everyone on Titan)
 
 ## 1.10.0 — 2026-10-31
 
-Remote servers (Slurm, e.g. Titan at UGent CSL PerfLab)
+Remote servers (Slurm, e.g. Titan, a university Slurm cluster)
 - `config/remotes.conf` + `ms remote setup|list|check|test|status NAME`. `check` goes step by step (ssh config, key login,
   Slurm commands, account, work folder, nodes) and says how to fix each step; `test` also sends a 1-minute job that
-  reports what the nodes offer (CPUs, RAM, Vivado/Vitis/xsim, docker images, /mnt/perflab).
+  reports what the nodes offer (CPUs, RAM, Vivado/Vitis/xsim, docker images, /mnt/shared).
 - `ms q add --on titan -- CMD` runs a job there; `--on auto` runs it here, or there when this machine is busy
   (offload = busy, after offload_after_min) or too small for it. Flows: `remote: titan | auto`. MCP: `on`.
 - How it runs: the job folder (or only its declared inputs) is packed and copied to the head node, `sbatch` starts
@@ -675,7 +675,7 @@ Queue
 Notifications
 - Batch summaries wait while the program driving the batch still runs (e.g. a launcher in the project folder):
   one summary instead of "Finished: 2 runs" every 25 minutes; at the latest a progress summary every 6 h.
-- Runs directly in a project folder are named after the project, not after your home folder ("benyamin/").
+- Runs directly in a project folder are named after the project, not after your home folder ("me/").
 - Repeated identical failures in one batch: one alert per kind of error; the summary lists them ("[Place 30-58] … ×4").
 - Phone report: "usually X" comes from earlier runs in the same batch folder.
 

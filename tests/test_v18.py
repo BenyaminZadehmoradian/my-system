@@ -65,9 +65,9 @@ print("ok")
 def test_wrong_folder_at_link_place_is_reported():
     out, *_ = run(r'''
 tgt = os.path.join(os.environ["FAKE_HEAD"], "shared_tools"); os.makedirs(tgt, exist_ok=True)
-os.makedirs(os.path.join(os.environ["FAKE_HEAD"], "bzm", "xilinx"), exist_ok=True)   # a real folder is already there
+os.makedirs(os.path.join(os.environ["FAKE_HEAD"], "acct", "xilinx"), exist_ok=True)   # a real folder is already there
 with open(os.path.join(MS, "config", "remotes.conf"), "a") as f:
-    f.write(f"links = ~/bzm/xilinx -> {tgt}\n")
+    f.write(f"links = ~/acct/xilinx -> {tgt}\n")
 os.makedirs(os.path.join(W, "wf"), exist_ok=True)
 a = queue.submit("true", cwd=os.path.join(W, "wf"), name="wf", remote="titan", **small)
 assert until(lambda: st(a["id"]) in queue.TERMINAL, 60)
@@ -229,7 +229,7 @@ def test_titan_diagnose_script_against_fake_cluster():
     for n, body in DIAG_STUBS.items():
         (stubs / n).write_text(body)
         (stubs / n).chmod(0o755)
-    root = share / "bzm/xilinx/2025.2.1"
+    root = share / "acct/xilinx/2025.2.1"
     for prod in ("Vivado", "Vitis"):
         (root / prod / "bin").mkdir(parents=True)
     (root / "Vivado/settings64.sh").write_text(f"export XILINX_VIVADO={root}/Vivado PATH={root}/Vivado/bin:$PATH\n")
@@ -238,17 +238,17 @@ def test_titan_diagnose_script_against_fake_cluster():
     for p, body in ((root / "Vivado/bin/vivado", FAKE_VIVADO), (root / "Vitis/bin/vitis-run", FAKE_VITIS_RUN)):
         p.write_text(body)
         p.chmod(0o755)
-    env = _hermetic(dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}", FAKE_HEAD=str(head), ACCOUNT="bzm",
+    env = _hermetic(dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}", FAKE_HEAD=str(head), ACCOUNT="acct",
                          SHARE=str(share), HOME=str(tmp)))
     script = Path(__file__).resolve().parent / "live" / "titan_diagnose.sh"
     r = subprocess.run(["bash", str(script), "titan"], env=env, capture_output=True, text=True, timeout=120, cwd=tmp)
     o = r.stdout
     for want in ("ok  ssh titan", "copy on the share", "submitted Slurm job 555", "ok  share mounted on the node",
-                 "ok  link ~/bzm/xilinx on the node", "ok  the tools (2025.2.1) are visible", "ok  the node can ssh/scp",
+                 "ok  link ~/acct/xilinx on the node", "ok  the tools (2025.2.1) are visible", "ok  the node can ssh/scp",
                  "the locale sent from here does not exist", "ok  vivado starts", "ok  vitis-run starts",
                  "ok  Vivado synthesizes a design", "ok  HLS C synthesis works (ok(vitis-run))", "full report:"):
         assert want in o, (want, o, r.stderr)
-    assert not list(share.glob("bzm/diag-*")), "the result folder on the share is removed"
+    assert not list(share.glob("acct/diag-*")), "the result folder on the share is removed"
     assert list(tmp.glob("titan-diagnose-*.txt")), "report saved here"
     # Vivado's settings only, and the copy lost the execute bit
     (root / "Vitis/settings64.sh").unlink()

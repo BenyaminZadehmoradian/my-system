@@ -10,7 +10,7 @@ service) or the CPU got hotter than allowed. `ms thermal off` removes it all.
 | `cpu-cool.service` → `/usr/local/sbin/cpu-cool.sh` | PL2 (short turbo bursts) 80 W, `max_perf_pct` 85 % — at every boot and after sleep | the first seconds of a heavy load jumped 10 °C before thermald could react; and a few cores at full turbo voltage run hotter than all cores at a lower clock |
 | `MAX_TEMP_C` (my_system.conf) | queue jobs here wait from LIMIT − 5 and pause above LIMIT; they still go to servers | the queue reacts too, and says why a job waits |
 
-Measured on an i7-10700 (Dell Precision 3440, fans at ~880 rpm), 16 busy threads:
+Measured on an i7-10700 (a Dell desktop, fans at ~880 rpm), 16 busy threads:
 
 | | without | thermald only | all three |
 |---|---|---|---|

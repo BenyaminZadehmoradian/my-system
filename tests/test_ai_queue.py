@@ -16,7 +16,7 @@ SRC = ROOT / ("src/ai" if (ROOT / "src").is_dir() else "ai") / "claude/hooks/gua
 
 def test_guard_blocks_direct_heavy_runs():
     tmp, ms = fake_ms()
-    proj = tmp / "MCGEMMA" / "hardware"
+    proj = tmp / "PROJ_A" / "hardware"
     (proj / "runners").mkdir(parents=True)
     (proj / "runners/ise_env.sh").write_text('#!/bin/bash\nsource /opt/Xilinx/14.7/ISE_DS/settings64.sh\nexec "$@"\n')
     (proj / "full_sweep.tcl").write_text('foreach n {5 6} { exec xtclsh impl_run.tcl --nc $n & }\n')
@@ -82,7 +82,7 @@ p = subprocess.Popen(["{fake}"])
 time.sleep(0.5)
 notes = []
 watcher.notify = lambda t, m, *a, **k: notes.append((t, m))
-cur = [dict(tool="vivado", cwd="/home/x/MCGEMMA/hardware/.work/impl-1", pids=[p.pid], key="k")]
+cur = [dict(tool="vivado", cwd="/home/x/PROJ_A/hardware/.work/impl-1", pids=[p.pid], key="k")]
 s = {{}}
 watcher.ai_outside_queue(cur, s, time.time())
 watcher.ai_outside_queue(cur, s, time.time())      # once, not every minute

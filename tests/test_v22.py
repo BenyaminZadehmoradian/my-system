@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_job_done_is_told_once_across_restarts():
-    """Seen: 'Job done: efpga_lit #12' arrived 36 times in 10 days — once after every restart of the scheduler
+    """Seen: 'Job done: proj_lit #12' arrived 36 times in 10 days — once after every restart of the scheduler
     (each install, each reboot), because what had been told was kept only in memory."""
     out, notes, tmp = py(r'''
 a = queue.submit("true", cwd=W, name="told", notify="always", **small)

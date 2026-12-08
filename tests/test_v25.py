@@ -64,7 +64,7 @@ print("FB-OK")
     assert "FB-OK" in out, out
 
 
-def test_found_by_the_protocol_lab_session():
+def test_found_by_the_proj_c_session():
     out, notes, tmp = py(r'''
 import importlib.util, json, shutil, subprocess
 ROOT = %r
@@ -105,7 +105,7 @@ print("PL-OK")
     assert "PL-OK" in out, out
 
 
-def test_found_by_the_mcgemma_session():
+def test_found_by_the_proj_a_session():
     out, notes, tmp = py(r'''
 import importlib.util, shutil, subprocess
 from pathlib import Path

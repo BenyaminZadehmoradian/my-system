@@ -10,22 +10,22 @@
 #   - sources Vivado's and Vitis' settings64.sh and looks at PATH, execute bits and missing libraries,
 #   - starts vivado / vitis-run / v++ / vitis_hls / xelab,
 #   - really synthesizes a tiny Verilog design with Vivado and a tiny C++ function with HLS.
-# Everything it writes stays in your own folders: /mnt/perflab/ACCOUNT/diag-TIME (removed at the end, unless
+# Everything it writes stays in your own folders: /mnt/shared/ACCOUNT/diag-TIME (removed at the end, unless
 # KEEP=1) and a temporary folder on the node. The full report is saved here as titan-diagnose-TIME.txt.
 #
 # Settings (environment variables), defaults from docs/remote-servers.md:
-#   ACCOUNT=benyamin PARTITION=batch QOS=batch_qos VER=2025.2.1 HEAD=bacchus PART=xc7z020clg400-1
-#   SHARE=/mnt/perflab           (the share as the nodes and the head node see it)
+#   ACCOUNT=me PARTITION=batch QOS=batch_qos VER=2025.2.1 HEAD=headnode PART=xc7z020clg400-1
+#   SHARE=/mnt/shared           (the share as the nodes and the head node see it)
 #   WAIT_MIN=120                 (how long to wait for the job, including time in the Slurm queue)
 set -u
 HOST="${1:-titan}"
-ACCOUNT="${ACCOUNT:-benyamin}"
+ACCOUNT="${ACCOUNT:-me}"
 PARTITION="${PARTITION:-batch}"
 QOS="${QOS:-batch_qos}"
 VER="${VER:-2025.2.1}"
-HEAD="${HEAD:-bacchus}"
+HEAD="${HEAD:-headnode}"
 PART="${PART:-xc7z020clg400-1}"
-SHARE="${SHARE:-/mnt/perflab}"
+SHARE="${SHARE:-/mnt/shared}"
 WAIT_MIN="${WAIT_MIN:-120}"
 KEEP="${KEEP:-0}"
 TS="$(date +%Y%m%d-%H%M%S)"

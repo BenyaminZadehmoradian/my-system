@@ -85,7 +85,7 @@ def cluster(tmp, shared):
         (stubs / n).chmod(0o755)
     home = tmp
     (home / ".ssh").mkdir(exist_ok=True)
-    (home / ".ssh/config").write_text("Host titan\n  Hostname bacchus.example\n  User slurmslave\n")
+    (home / ".ssh/config").write_text("Host titan\n  Hostname headnode.example\n  User clusteruser\n")
     return dict(PATH=f"{stubs}:{os.environ['PATH']}", FAKE_HEAD=str(head), FAKE_SLURM=str(slurm),
                 FAKE_SHARED="1" if shared else "0", MSQ_REMOTE_POLL="0.3")
 
@@ -94,7 +94,7 @@ CONF = """[titan]
 type = slurm
 ssh = titan
 head = titan
-account = bzm
+account = acct
 partition = batch
 qos = batch_qos
 max_jobs = 2
@@ -131,7 +131,7 @@ assert "submitted as Slurm job" in log and "hello-from-node" in log and "results
 assert ja.get("remote_job") and not os.path.exists(os.path.join(os.environ["FAKE_HEAD"], ja["remote_dir"])), "cleaned up there"
 assert jb["state"] == "failed" and jb["rc"] == 3, (jb["state"], jb["rc"], jb["reason"])
 script = open(os.path.join(os.environ["FAKE_SLURM"], ja["remote_job"] + ".sh")).read()
-for want in ("--account=bzm", "--partition=batch", "--qos=batch_qos", "--cpus-per-task=2", "--mem=5G"):
+for want in ("--account=acct", "--partition=batch", "--qos=batch_qos", "--cpus-per-task=2", "--mem=5G"):
     assert want in script, want
 assert not any(f.startswith(".msq-") for f in os.listdir(os.path.join(W, "p"))), os.listdir(os.path.join(W, "p"))
 assert os.path.exists(os.path.join(W, "p", f"msq-{a['id']}.log")) and os.path.exists(os.path.join(W, "p", f"msq-{b['id']}.log"))
@@ -280,7 +280,7 @@ def test_check_and_probe():
     assert "24 of 32 CPUs idle" in r.stdout, r.stdout
     (ms / "config/remotes.conf").write_text(CONF.format(offload="never").replace("ssh = titan", "ssh = deadhost"))
     r = subprocess.run([sys.executable, str(ms / "bin/ms"), "remote", "check", "titan"], env=env, capture_output=True, text=True)
-    assert r.returncode == 1 and "NO  ~/.ssh/config has 'Host deadhost'" in r.stdout and "UGent VPN" in r.stdout, r.stdout
+    assert r.returncode == 1 and "NO  ~/.ssh/config has 'Host deadhost'" in r.stdout and "university VPN" in r.stdout, r.stdout
     (ms / "config/remotes.conf").write_text(CONF.format(offload="never").replace("ssh = titan", "ssh = newhost"))
     r = subprocess.run([sys.executable, str(ms / "bin/ms"), "remote", "check", "titan"], env=env, capture_output=True, text=True)
     assert "StrictHostKeyChecking=accept-new newhost" in r.stdout, r.stdout
@@ -294,11 +294,11 @@ def test_other_peoples_files_are_never_touched():
     env.update(cluster(tmp, shared=True))
     head = Path(env["FAKE_HEAD"])
     others = [head / "jobs/submitted/job_x.sh", head / "results/results_1_1.tar.gz", head / "jobs/msq/someone/5-1/keep.txt",
-              head / "jobs/msq/bzm/notes.txt", head / "jobs/msq/bzm/old-run/data.bin"]
+              head / "jobs/msq/acct/notes.txt", head / "jobs/msq/acct/old-run/data.bin"]
     for f in others:
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text("not mine")
-    mine_old = head / "jobs/msq/bzm/7-1"
+    mine_old = head / "jobs/msq/acct/7-1"
     mine_old.mkdir(parents=True)
     (mine_old / "in.tar.gz").write_text("x")
     os.utime(mine_old, (time.time() - 30 * 86400,) * 2)
@@ -308,9 +308,9 @@ os.makedirs(os.path.join(W, "p"), exist_ok=True)
 a = queue.submit("echo hi > out.txt", cwd=os.path.join(W, "p"), name="ok", mem_gb=1, cores=1, remote="titan")
 assert until(lambda: st(a["id"]) in queue.TERMINAL, 60) and st(a["id"]) == "done"
 r = remote.get("titan")
-assert remote._own_job_dir(r, "jobs/msq/bzm/12-1") and not remote._own_job_dir(r, "jobs/msq/bzm/notes.txt")
+assert remote._own_job_dir(r, "jobs/msq/acct/12-1") and not remote._own_job_dir(r, "jobs/msq/acct/notes.txt")
 assert not remote._own_job_dir(r, "jobs/msq/someone/5-1") and not remote._own_job_dir(r, "results")
-for bad in ("", "/home/slurmslave", "~", "jobs", "jobs/../results", "results/bzm", "jobs/msq/*", "jobs/msq/other"):
+for bad in ("", "/home/clusteruser", "~", "jobs", "jobs/../results", "results/acct", "jobs/msq/*", "jobs/msq/other"):
     r2 = dict(r, workdir=bad)
     try:
         remote.safe_workdir(r2)
@@ -329,7 +329,7 @@ print("ok")
     # someone else's Slurm job cannot be cancelled through my-system's scancel
     slurm = Path(env["FAKE_SLURM"])
     (slurm / "999.sh").write_text("#SBATCH --account=someone\n")
-    r = subprocess.run(["scancel", "--account=bzm", "999"], env=env, capture_output=True, text=True)
+    r = subprocess.run(["scancel", "--account=acct", "999"], env=env, capture_output=True, text=True)
     assert r.returncode != 0 and "not your job" in r.stderr
 
 
@@ -350,7 +350,7 @@ def test_ai_knows_and_obeys_the_server_rules():
     tmp, ms = fake_ms()
     (ms / "config/remotes.conf").write_text(CONF.format(offload="prefer") + "tools = *\nmissing_tools = vivado vitis\n")
     (tmp / ".ssh").mkdir()
-    (tmp / ".ssh/config").write_text("Host titan\n  HostName bacchus.ugent.be\n  User slurmslave\n")
+    (tmp / ".ssh/config").write_text("Host titan\n  HostName login.cluster.example.org\n  User clusteruser\n")
     env = dict(os.environ, MY_SYSTEM=str(ms), HOME=str(tmp))
     code = r"""
 import os, sys
@@ -371,7 +371,7 @@ print("ok")
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("g", {str(src)!r}); g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
-bad = ["ssh titan sinfo", "ssh slurmslave@bacchus.ugent.be ls", "scp x.v titan:jobs/", "rsync -a . titan:x",
+bad = ["ssh titan sinfo", "ssh clusteruser@login.cluster.example.org ls", "scp x.v titan:jobs/", "rsync -a . titan:x",
        "sbatch job.sh", "cd x && scancel 123", "FOO=1 srun hostname", "nice -n 5 ssh titan rm -rf jobs",
        "ssh -oProxyJump=titan other", "ssh -J titan other", "S=titan; ssh $S ls", "'ssh' titan ls", "rsync -e ssh . titan:x",
        "rsync -a . $H:x"]
@@ -395,16 +395,16 @@ os.makedirs(os.path.join(tgt, "bin"), exist_ok=True)
 open(os.path.join(tgt, "bin", "fakevivado"), "w").write("#!/bin/sh\necho fake-vivado-ok\n")
 os.chmod(os.path.join(tgt, "bin", "fakevivado"), 0o755)
 with open(os.path.join(MS, "config", "remotes.conf"), "a") as f:
-    f.write(f"links = ~/bzm/xilinx -> {tgt}\nsetup = export PATH=$HOME/bzm/xilinx/bin:$PATH\n")
+    f.write(f"links = ~/acct/xilinx -> {tgt}\nsetup = export PATH=$HOME/acct/xilinx/bin:$PATH\n")
 os.makedirs(os.path.join(W, "L"), exist_ok=True)
-a = queue.submit("fakevivado > out.txt; readlink $HOME/bzm/xilinx >> out.txt", cwd=os.path.join(W, "L"), name="lk", remote="titan", **small)
+a = queue.submit("fakevivado > out.txt; readlink $HOME/acct/xilinx >> out.txt", cwd=os.path.join(W, "L"), name="lk", remote="titan", **small)
 assert until(lambda: st(a["id"]) in queue.TERMINAL, 60), queue.load(a["id"])
 assert st(a["id"]) == "done", open(queue.LOGS / f"{a['id']}.log").read()
 o = open(os.path.join(W, "L", "out.txt")).read()
 assert "fake-vivado-ok" in o and tgt in o, o
-assert "link ~/bzm/xilinx -> " + tgt + ": ok" in open(queue.LOGS / f"{a['id']}.log").read()
+assert "link ~/acct/xilinx -> " + tgt + ": ok" in open(queue.LOGS / f"{a['id']}.log").read()
 # a link outside your own folder is refused
-open(os.path.join(MS, "config", "remotes.conf"), "w").write("[titan]\nssh = titan\naccount = bzm\nlinks = ~/other/x -> /tmp\n")
+open(os.path.join(MS, "config", "remotes.conf"), "w").write("[titan]\nssh = titan\naccount = acct\nlinks = ~/other/x -> /tmp\n")
 try:
     RM.get("titan"); raise SystemExit("should refuse")
 except KeyError as e:

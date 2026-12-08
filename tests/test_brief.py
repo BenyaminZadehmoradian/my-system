@@ -27,10 +27,10 @@ now = time.time()
 W = os.environ["WORK"]
 # two Vivado runs started outside the queue (tracked by the watcher), one inside the queue
 st = {"runs": {
-    "a": {"tool": "vivado", "cwd": "/mnt/data/benyamin/efpga/S22/doe_3", "start": now - 4300, "rss": 9.8 * G},
-    "b": {"tool": "vivado", "cwd": "/mnt/data/benyamin/efpga/S22/doe_4", "start": now - 600, "rss": 7.1 * G},
+    "a": {"tool": "vivado", "cwd": "/mnt/data/me/proj/S22/doe_3", "start": now - 4300, "rss": 9.8 * G},
+    "b": {"tool": "vivado", "cwd": "/mnt/data/me/proj/S22/doe_4", "start": now - 600, "rss": 7.1 * G},
     "q": {"tool": "vivado", "cwd": W + "/impl", "start": now - 900, "rss": 3 * G}},
-    "mounts": {"/mnt/ea06csl": "hung"}}
+    "mounts": {"/mnt/labshare": "hung"}}
 (config.STATE / "watch.json").write_text(json.dumps(st))
 r = queue.submit("vivado -mode batch", cwd=W + "/impl", name="impl_s7", mem_gb=12, cores=4)
 queue.update(r["id"], state="running", started=now - 900, progress=40, rss=3 * G)
@@ -50,7 +50,7 @@ queue.update(f2["id"], state="failed", started=now - 1900, ended=now - 1500, rea
 title, text, info = brief.build()
 print(title); print(text)
 assert title == "Status: 3 running, 2 waiting, 1 problem", title
-for want in ("CPU 85% busy (load 13.6 of 16) · 72°C", "RAM 61 GB free of 92", "/mnt/ea06csl not answering",
+for want in ("CPU 85% busy (load 13.6 of 16) · 72°C", "RAM 61 GB free of 92", "/mnt/labshare not answering",
              "S22/doe_3 — 1h11m", "9.8 GB", f"#{r['id']} impl_s7 — 15m, 40%", f"#{w1['id']} impl_s8 — needs RAM",
              "held by you", "OK  S17/doe_2 (vivado) — 21m, WNS +1.354 ns", f"FAIL  #{f2['id']} synth_s2 — 6m, exit code 1",
              f"OK  #{f1['id']} synth_s1", "WNS 0.120"):
@@ -134,7 +134,7 @@ probes.loadavg = lambda: (20.5, 19.0, 18.0)
 probes.meminfo = lambda: {"MemTotal": 92 * G, "MemAvailable": 38 * G, "SwapTotal": 0, "SwapFree": 0}
 probes.cpu_temp = lambda: 79
 now = time.time()
-d = "/mnt/data/benyamin/dse/extra_int32_guided"
+d = "/mnt/data/me/dse/extra_int32_guided"
 runs = {}
 for v in ("V1009", "V1010"):
     for i, (tool, sub) in enumerate((("vitis-run", ""), ("vitis_hls", "/prj/sol/sim/verilog"), ("xelab", "/prj/sol/sim/verilog"))):
