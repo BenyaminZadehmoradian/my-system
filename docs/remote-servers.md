@@ -238,8 +238,13 @@ ISE is not installed on most clusters. Copy your installation into your own fold
 1. `rsync -a --partial /opt/Xilinx/14.7/ titan:me/xilinx/14.7/` (about 21 GB).
 2. ISE's `settings64.sh` files contain the path they were installed to; point them to the copy (on the server,
    only in your copy).
-3. A license with `HOSTID=ANY` works on every node. Put it in your folder and name it in your copy's
-   `ISE_DS/settings64.sh` (`export XILINXD_LICENSE_FILE=…`), not in the shared `~/.Xilinx`.
+3. The license: with a license server (most universities have one; `cat ~/.flexlmrc` on your own machine shows
+   the address Vivado/ISE use there), put it in **both** `setup` in remotes.conf and your copy's
+   `ISE_DS/settings64.sh`: `export XILINXD_LICENSE_FILE=PORT@SERVER` (a file can follow after `:`). A
+   `settings64.sh` that sets only a file replaces the server from `setup` — jobs then fail in `map` with
+   `WARNING:Security:43 - No license file was found`. A license file with `HOSTID=ANY` also works on every node
+   (keep it in your folder, not in the shared `~/.Xilinx`). Check every stage with a tiny design: xst, ngdbuild,
+   map, par and trce each take a license (`ms remote licenses NAME PART` checks Vivado only).
 4. Add `/opt/Xilinx/14.7 => ~/me/xilinx/14.7` to `path_map` in remotes.conf (`ms unlock` … `ms lock`).
 5. `ms remote tools titan`: it must report "ISE synthesises a test design". From then on, jobs of projects that
    may only use ISE are sent there too.
